@@ -1,0 +1,33 @@
+# Environments
+venv/
+venv_cuda/
+env/
+.env
+
+# Caches and compilations
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Project Data and Assets
+projects/
+
+# Audio files (mostly generated)
+*.wav
+*.mp3
+*.m4b
+temp_voice_test.wav
+
+# Allow presets
+!presets/
+!presets/*.mp3
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Exclude Telegram Bot completely
+telegram_bot/
+start_telegram_bot.bat
