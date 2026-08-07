@@ -40,21 +40,56 @@ The codebase is split into dedicated, decoupled modules:
 ## 🚀 Getting Started
 
 ### Prerequisites
-- Windows OS (Tested on RTX 5090 / 16GB VRAM)
-- Python 3.10+
-- [FFmpeg](https://ffmpeg.org/) installed and added to your system `PATH`.
-- CUDA Toolkit installed for PyTorch GPU acceleration.
+- **Python 3.10+** (Python 3.10 or 3.11 recommended)
+- **CUDA-capable GPU** (Tested on RTX series / 16GB VRAM recommended for multi-worker parallelization)
+- **[FFmpeg](https://ffmpeg.org/)** installed and added to your system `PATH` (essential for stitching audio and encoding `.m4b` files).
 
-### Launching the Studio
+---
 
-1. **Start the Web UI:**
-   Run the batch script to launch the local Gradio server:
-   ```cmd
-   start_web_ui.bat
+### 📦 Installation & Setup (First Launch)
+
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/YoloAsh/chatterbox-web-ui-audiobook.git
+   cd chatterbox-web-ui-audiobook
    ```
-2. Open your browser to `http://127.0.0.1:7860`.
-3. Load an existing project from the list, or create a new project by uploading an EPUB file.
-4. Select your voice preset in the **Voice Setup** tab, customize your pacing in **Pacing Controls**, and hit **Generate**!
+
+2. **Create a virtual environment:**
+   Create a virtual environment named `venv_cuda` (matching the startup script):
+   ```cmd
+   python -m venv venv_cuda
+   ```
+
+3. **Activate the virtual environment:**
+   ```cmd
+   call .\venv_cuda\Scripts\activate.bat
+   ```
+
+4. **Install PyTorch with CUDA support:**
+   Install PyTorch matching your CUDA version (e.g. CUDA 12.1):
+   ```cmd
+   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+   ```
+
+5. **Install dependencies:**
+   ```cmd
+   pip install -r requirements.txt
+   ```
+
+---
+
+### 🏃 Launching the Studio
+
+Once installation is complete, launch the application anytime by running the batch script:
+```cmd
+start_web_ui.bat
+```
+*(Or manually activate the environment and run `python web_ui.py`)*
+
+1. Open your browser and navigate to `http://127.0.0.1:7860`.
+2. **Create a project:** Upload an EPUB file under the **📁 Studio & Projects** tab.
+3. **Configure voice:** Go to the **🎙️ Voice Setup & Library** tab to upload a 5–15s reference `.wav` file or select a saved preset.
+4. **Generate:** Adjust your pacing and generation mode, click **Generate Selected Chapters**, and monitor real-time progress!
 
 
 ---
