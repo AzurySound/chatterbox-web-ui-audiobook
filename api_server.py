@@ -55,6 +55,7 @@ class ChapterEditRequest(BaseModel):
 
 class ProjectSettingsRequest(BaseModel):
     voice: Optional[str] = None
+    performance_profile: Optional[str] = None
     model_type: Optional[str] = None
     mode: Optional[str] = None
     num_workers: Optional[int] = None
@@ -87,6 +88,7 @@ class PreludeRequest(BaseModel):
 class StartGenerationRequest(BaseModel):
     project: str
     voice: Optional[str] = None
+    performance_profile: Optional[str] = None
     model_type: Optional[str] = None
     mode: Optional[str] = None
     num_workers: Optional[int] = None
@@ -212,17 +214,29 @@ def api_reset_chapter_audio(project: str, idx: int, clear_segments: bool = False
 @app.put("/api/projects/{project}/settings")
 def api_save_settings(project: str, body: ProjectSettingsRequest):
     try:
+        from progress_manager import PERFORMANCE_PROFILES
         detail = studio_service.get_project_detail(project)
         voice = body.voice if body.voice is not None else detail["voice"]
         studio_service.validate_preset_name(voice)
-        model_type = body.model_type if body.model_type is not None else detail["model_type"]
-        save_voice_setting(project, voice, model_type=model_type)
-
         cur_studio = load_studio_settings(project)
+
+        prof_key = None
+        if body.performance_profile and body.performance_profile in PERFORMANCE_PROFILES:
+            prof_key = body.performance_profile
+            spec = PERFORMANCE_PROFILES[prof_key]
+            model_type = spec["model_type"]
+            mode_val = spec["mode"]
+            workers_val = spec["num_workers"]
+        else:
+            model_type = body.model_type if body.model_type is not None else detail["model_type"]
+            mode_val = body.mode if body.mode is not None else cur_studio["mode"]
+            workers_val = body.num_workers if body.num_workers is not None else cur_studio["num_workers"]
+
+        save_voice_setting(project, voice, model_type=model_type)
         save_studio_settings(
             project,
-            mode=body.mode if body.mode is not None else cur_studio["mode"],
-            num_workers=body.num_workers if body.num_workers is not None else cur_studio["num_workers"],
+            mode=mode_val,
+            num_workers=workers_val,
             auto_compile=body.auto_compile if body.auto_compile is not None else cur_studio["auto_compile"],
             full_cast_enabled=body.full_cast_enabled if body.full_cast_enabled is not None else cur_studio.get("full_cast_enabled", True),
             disabled_full_cast=body.disabled_full_cast if body.disabled_full_cast is not None else cur_studio.get("disabled_full_cast", []),
@@ -230,6 +244,7 @@ def api_save_settings(project: str, body: ProjectSettingsRequest):
             mastering=body.mastering if body.mastering is not None else cur_studio.get("mastering", True),
             m4b_title=body.m4b_title if body.m4b_title is not None else cur_studio["m4b_title"],
             m4b_author=body.m4b_author if body.m4b_author is not None else cur_studio["m4b_author"],
+            performance_profile=prof_key,
         )
         return studio_service.get_project_detail(project)
     except Exception as e:
@@ -311,7 +326,7 @@ def api_download_m4b(project: str):
 def api_start_generation(body: StartGenerationRequest):
     try:
         overrides: Dict[str, Any] = {}
-        for k in ("voice", "model_type", "mode", "num_workers", "auto_compile"):
+        for k in ("voice", "performance_profile", "model_type", "mode", "num_workers", "auto_compile"):
             v = getattr(body, k)
             if v is not None:
                 overrides[k] = v
@@ -499,6 +514,181 @@ class DirectorAutoTagStartRequest(BaseModel):
     chapter_indices: List[int]
     model: str = "qwen2.5:14b"
     pov_speaker: str = "zorian"
+
+
+class ExternalBatchesRequest(BaseModel):
+    book_title: str
+    target_dialogues: int = 800
+    only_untagged: bool = True
+    chapter_indices: Optional[List[int]] = None
+
+
+class ExternalExportRequest(BaseModel):
+    book_title: str
+    chapter_indices: List[int]
+    follow_up: bool = False
+
+
+class ExternalImportBatchRequest(BaseModel):
+    book_title: str
+    raw_llm_output: str
+    fallback_chapter_idx: Optional[int] = None
+
+
+def _is_chapter_already_tagged(project_name: str, chapter_title: str) -> bool:
+    tb = str(studio_service._get_script_meta(project_name, chapter_title).get("tagged_by") or "")
+    return tb.startswith("llm:") or tb in ("external_llm", "manual", "no_dialogue")
+
+
+@app.post("/api/director/external/batches")
+def api_external_batches(body: ExternalBatchesRequest):
+    try:
+        from llm_director import split_chapters_into_batches
+
+        _, _, raw_chapters = studio_service._get_chapters_with_edits(body.book_title)
+        tagged_count = sum(1 for c in raw_chapters if _is_chapter_already_tagged(body.book_title, c["title"]))
+
+        skip = set()
+        allowed = set(body.chapter_indices) if body.chapter_indices is not None else None
+        for c in raw_chapters:
+            idx = c["index"]
+            if allowed is not None and idx not in allowed:
+                skip.add(idx)
+            elif body.only_untagged and _is_chapter_already_tagged(body.book_title, c["title"]):
+                skip.add(idx)
+
+        batches = split_chapters_into_batches(
+            raw_chapters,
+            target_dialogues=max(0, int(body.target_dialogues)),
+            skip_indices=skip,
+        )
+        return {
+            "total_chapters": len(raw_chapters),
+            "tagged_chapters": tagged_count,
+            "remaining_batches": len(batches),
+            "batches": batches,
+        }
+    except Exception as e:
+        _handle_err(e)
+
+
+@app.post("/api/director/external/export")
+def api_external_export(body: ExternalExportRequest):
+    try:
+        from llm_director import build_external_batch_prompt
+        from progress_manager import load_characters
+
+        _, _, raw_chapters = studio_service._get_chapters_with_edits(body.book_title)
+        targets = [raw_chapters[i] for i in body.chapter_indices if 0 <= i < len(raw_chapters)]
+        if not targets:
+            raise ValueError("No valid chapters selected for export.")
+        chars = load_characters(body.book_title)
+        prompt = build_external_batch_prompt(targets, chars, follow_up=body.follow_up)
+        return {
+            "prompt": prompt,
+            "chapters": len(targets),
+            "est_tokens": int(len(prompt) / 3.8),
+        }
+    except Exception as e:
+        _handle_err(e)
+
+
+@app.post("/api/director/external/import")
+def api_external_import(body: ExternalImportBatchRequest):
+    try:
+        from llm_director import (
+            assemble_script_from_attributions,
+            parse_external_batch_response,
+            segment_chapter_lossless,
+            validate_and_repair_attributions,
+        )
+        from progress_manager import load_characters, save_chapter_script, save_characters
+        from script_director import build_casting_passport, merge_adjacent_same_speaker, parse_and_validate_script
+        from tag_book_llm import rebuild_book_passport
+
+        parsed_resp = parse_external_batch_response(body.raw_llm_output)
+        _, _, raw_chapters = studio_service._get_chapters_with_edits(body.book_title)
+        bible = load_characters(body.book_title)
+
+        added_chars = []
+        for k, v in (parsed_resp["new_characters"] or {}).items():
+            if k not in bible:
+                bible[k] = v
+                added_chars.append(k)
+
+        imported = []
+        total_dialogues = 0
+        last_passport = []
+
+        for ch_entry in parsed_resp["chapters"]:
+            c_idx = ch_entry["chapter_idx"]
+            if c_idx is None:
+                c_idx = body.fallback_chapter_idx
+            if c_idx is None or c_idx < 0 or c_idx >= len(raw_chapters):
+                continue
+            ch = raw_chapters[c_idx]
+            items, refs = segment_chapter_lossless(ch["title"], ch["text"])
+            repaired, warnings = validate_and_repair_attributions(refs, ch_entry["attributions"], bible)
+            validated = assemble_script_from_attributions(items, repaired, bible)
+            matched = sum(1 for r in refs if r["id"] in ch_entry["attributions"])
+            cov = round((matched / max(1, len(refs))) * 100.0, 1)
+            validated["coverage_pct"] = cov
+            validated["tagged_by"] = "external_llm"
+            save_chapter_script(body.book_title, ch["title"], validated)
+            total_dialogues += len(refs)
+            last_passport = build_casting_passport(validated)
+            imported.append({
+                "chapter_idx": c_idx,
+                "title": ch["title"],
+                "dialogues": len(refs),
+                "matched": matched,
+                "coverage_pct": cov,
+                "warnings": len(warnings),
+            })
+
+        # Fallback: handle legacy full {"script": [...]} JSON blocks
+        for full_obj in parsed_resp["full_scripts"]:
+            if body.fallback_chapter_idx is None or body.fallback_chapter_idx >= len(raw_chapters):
+                continue
+            ch = raw_chapters[body.fallback_chapter_idx]
+            parsed = parse_and_validate_script(json.dumps(full_obj))
+            parsed["script"] = merge_adjacent_same_speaker(parsed["script"])
+            parsed["tagged_by"] = "external_llm"
+            for name, info in parsed["characters"].items():
+                if name not in bible:
+                    bible[name] = info
+                    added_chars.append(name)
+            save_chapter_script(body.book_title, ch["title"], parsed)
+            dlg_cnt = sum(1 for e in parsed["script"] if e.get("role") not in ("narration", "title"))
+            total_dialogues += dlg_cnt
+            last_passport = build_casting_passport(parsed)
+            imported.append({
+                "chapter_idx": body.fallback_chapter_idx,
+                "title": ch["title"],
+                "dialogues": dlg_cnt,
+                "matched": dlg_cnt,
+                "coverage_pct": 100.0,
+                "warnings": 0,
+            })
+
+        save_characters(body.book_title, bible)
+        if imported:
+            rebuild_book_passport(body.book_title, raw_chapters)
+            cast_res = _run_auto_cast_for_book(body.book_title, last_passport)
+        else:
+            cast_res = _run_auto_cast_for_book(body.book_title, [])
+
+        return {
+            "imported": imported,
+            "total_dialogues": total_dialogues,
+            "new_characters": added_chars,
+            "truncated": bool(parsed_resp["truncated"]),
+            **cast_res,
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        _handle_err(e)
 
 
 @app.post("/api/director/estimate")

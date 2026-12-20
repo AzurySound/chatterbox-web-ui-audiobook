@@ -433,19 +433,30 @@ def _parse_llm_attributions(resp: Any) -> Tuple[Dict[int, Dict[str, str]], Dict[
     if isinstance(raw_nc, dict):
         for nc_name, nc_info in raw_nc.items():
             key = str(nc_name).strip().lower().replace(" ", "_")
-            if key and key != "narrator" and isinstance(nc_info, dict):
+            if not key or key == "narrator":
+                continue
+            if isinstance(nc_info, dict):
                 new_chars[key] = {
                     "gender": str(nc_info.get("gender") or "unknown").lower(),
                     "note": str(nc_info.get("note") or "minor character"),
                 }
+            elif isinstance(nc_info, str) and nc_info.strip():
+                note_low = nc_info.lower()
+                g = "female" if any(w in note_low for w in ("woman", "girl", "mother", "sister", "noblewoman", "lady", "her ", "she ")) else (
+                    "male" if any(w in note_low for w in ("man", "boy", "brother", "father", "lord", "his ", "he ")) else "unknown"
+                )
+                new_chars[key] = {"gender": g, "note": nc_info.strip()}
 
     def _add(did_raw: Any, info_raw: Any):
         did = _extract_int_id(did_raw)
         if did is None:
             return
         if isinstance(info_raw, dict):
-            spk = str(info_raw.get("speaker") or "").strip().lower()
-            emo = str(info_raw.get("emotion") or "neutral").strip().lower()
+            spk = str(info_raw.get("speaker") or info_raw.get("s") or "").strip().lower()
+            emo = str(info_raw.get("emotion") or info_raw.get("e") or "neutral").strip().lower()
+        elif isinstance(info_raw, (list, tuple)) and info_raw:
+            spk = str(info_raw[0] or "").strip().lower()
+            emo = str(info_raw[1] if len(info_raw) > 1 and info_raw[1] else "neutral").strip().lower()
         elif isinstance(info_raw, str):
             parts = [x.strip().lower() for x in info_raw.split(":", 1)]
             spk = parts[0] if parts else ""
@@ -456,6 +467,8 @@ def _parse_llm_attributions(resp: Any) -> Tuple[Dict[int, Dict[str, str]], Dict[
             attrs[did] = {"speaker": spk, "emotion": emo or "neutral"}
 
     raw_attrs = resp.get("attributions")
+    if raw_attrs is None and isinstance(resp.get("a"), (dict, list)):
+        raw_attrs = resp.get("a")
     if isinstance(raw_attrs, list):
         for row in raw_attrs:
             if isinstance(row, dict):
@@ -680,6 +693,247 @@ def _format_character_bible(characters: Dict[str, Any]) -> str:
         al_str = f" [aliases: {', '.join(aliases)}]" if aliases else ""
         lines.append(f"- {k} ({v.get('gender', 'unknown')}){al_str}: {v.get('note', '')}")
     return "\n".join(lines)
+
+
+def split_chapters_into_batches(
+    chapters: List[Dict[str, Any]],
+    target_dialogues: int = 800,
+    skip_indices: Optional[set] = None,
+) -> List[Dict[str, Any]]:
+    """Group non-empty chapters into batches up to target_dialogues without splitting a chapter."""
+    skip = skip_indices or set()
+    batches: List[Dict[str, Any]] = []
+    cur_items: List[Dict[str, Any]] = []
+    cur_dlgs = 0
+    cur_chars = 0
+
+    for ch in chapters or []:
+        c_idx = int(ch.get("index", 0))
+        if c_idx in skip:
+            continue
+        items, refs = segment_chapter_lossless(ch.get("title", ""), ch.get("text", ""))
+        dlg_cnt = len(refs)
+        if dlg_cnt == 0:
+            continue
+        ch_chars = sum(len(it.get("text", "")) for it in items)
+        entry = {"chapter_idx": c_idx, "title": ch.get("title", ""), "dialogues": dlg_cnt, "chars": ch_chars}
+
+        if target_dialogues > 0 and cur_items and (cur_dlgs + dlg_cnt > target_dialogues):
+            batches.append({
+                "chapters": cur_items,
+                "chapter_indices": [x["chapter_idx"] for x in cur_items],
+                "dialogues": cur_dlgs,
+                "est_in_tokens": int(cur_chars / 3.8) + 350,
+                "est_out_tokens": int(cur_dlgs * 8.5) + 80,
+            })
+            cur_items, cur_dlgs, cur_chars = [], 0, 0
+        cur_items.append(entry)
+        cur_dlgs += dlg_cnt
+        cur_chars += ch_chars
+
+    if cur_items:
+        batches.append({
+            "chapters": cur_items,
+            "chapter_indices": [x["chapter_idx"] for x in cur_items],
+            "dialogues": cur_dlgs,
+            "est_in_tokens": int(cur_chars / 3.8) + 350,
+            "est_out_tokens": int(cur_dlgs * 8.5) + 80,
+        })
+    return batches
+
+
+def build_external_batch_prompt(
+    chapters: List[Dict[str, Any]],
+    known_characters: Dict[str, Any],
+    follow_up: bool = False,
+) -> str:
+    """Build an ultra-compact multi-chapter Tag-Only prompt for external LLMs (Gemini/Claude/ChatGPT)."""
+    blocks = []
+    total_dlgs = 0
+    for ch in chapters or []:
+        c_idx = int(ch.get("index", 0))
+        title = ch.get("title", f"Chapter {c_idx + 1}")
+        items, refs = segment_chapter_lossless(title, ch.get("text", ""))
+        if not refs:
+            continue
+        total_dlgs += len(refs)
+        wins = _build_window_blocks(items, max_dialogues=9999)
+        annotated = "\n\n".join(_format_window_text(w)[0] for w in wins)
+        blocks.append(f"=== CHAPTER {c_idx}: {title} ({len(refs)} dialogue IDs) ===\n{annotated}")
+
+    body = "\n\n".join(blocks)
+    if follow_up:
+        return (
+            "Same instructions and ultra-compact JSON format as before "
+            '(`{"new_characters":{...},"chapters":[{"c":<chapter_idx>,"a":{"1":["speaker","emotion"],...}}]}`).\n'
+            f"Tag ALL {total_dlgs} dialogue IDs across these chapter(s):\n\n{body}"
+        )
+
+    valid_emos = ", ".join(EMOTION_PRESETS.keys())
+    char_block = _format_character_bible(known_characters)
+    return (
+        "You are an expert audiobook script director.\n"
+        "Do NOT rewrite the prose! Return ONLY compact JSON mapping every dialogue ID [Dxxx] in each chapter to `[speaker, emotion]`.\n\n"
+        "CRITICAL VOCATIVE RULES:\n"
+        "- 'Zorian! Over here!' is spoken TO Zorian by the OTHER person (NOT by zorian).\n"
+        "- 'Hello Ben,' is spoken TO Ben (NOT by benisek).\n"
+        "- 'Kiri, I have to pack.' is spoken TO Kirielle (NOT by kirielle).\n\n"
+        f"Known characters (reuse exact snake_case IDs):\n{char_block}\n\n"
+        "If a new minor speaking character appears, add them to `new_characters` with gender & short note.\n"
+        f"Valid emotions: {valid_emos}\n\n"
+        f"Return STRICT JSON matching this ultra-compact schema ({total_dlgs} total dialogues):\n"
+        '{\n'
+        '  "new_characters": {"id": {"gender": "male|female|unknown", "note": "..."}},\n'
+        '  "chapters": [\n'
+        '    {"c": 2, "a": {"1": ["benisek", "playful"], "2": ["zorian", "neutral"]}}\n'
+        '  ]\n'
+        '}\n\n'
+        f"{body}"
+    )
+
+
+def _salvage_truncated_chapters(raw_json: str) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, str]], bool]:
+    """Extract complete {"c": N, "a": {...}} chapter objects even if the outer JSON is truncated."""
+    salvaged_chapters: List[Dict[str, Any]] = []
+    new_chars: Dict[str, Dict[str, str]] = {}
+
+    # Try to parse new_characters block if present and closed
+    nc_m = re.search(r'"new_characters"\s*:\s*(\{[\s\S]*?\})\s*,\s*"chapters"', raw_json)
+    if nc_m:
+        try:
+            nc_obj = json.loads(nc_m.group(1))
+            if isinstance(nc_obj, dict):
+                for k, v in nc_obj.items():
+                    key = str(k).strip().lower().replace(" ", "_")
+                    if key and key != "narrator" and isinstance(v, dict):
+                        new_chars[key] = {
+                            "gender": str(v.get("gender") or "unknown").lower(),
+                            "note": str(v.get("note") or "minor character"),
+                        }
+        except json.JSONDecodeError:
+            pass
+
+    # Scan for each complete `{"c": ..., "a": {...}}` object using brace matching
+    pos = 0
+    while True:
+        m = re.search(r'\{\s*"c"\s*:\s*\d+', raw_json[pos:])
+        if not m:
+            break
+        start = pos + m.start()
+        depth = 0
+        in_str = False
+        esc = False
+        end = -1
+        for i in range(start, len(raw_json)):
+            ch = raw_json[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+        if end == -1:
+            return salvaged_chapters, new_chars, True
+        try:
+            obj = json.loads(raw_json[start:end])
+            if isinstance(obj, dict) and "c" in obj:
+                salvaged_chapters.append(obj)
+        except json.JSONDecodeError:
+            return salvaged_chapters, new_chars, True
+        pos = end
+
+    return salvaged_chapters, new_chars, False
+
+
+def parse_external_batch_response(raw_text: str) -> Dict[str, Any]:
+    """Parse one or more JSON blocks from an external LLM reply with partial salvage on truncation.
+
+    Returns {
+      "new_characters": {...},
+      "chapters": [{"chapter_idx": int|None, "attributions": {int: {speaker, emotion}}}],
+      "full_scripts": [dict],  # if legacy full {"script": [...]} blocks were pasted
+      "truncated": bool,
+    }
+    """
+    text = (raw_text or "").strip()
+    fences = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+    chunks = [f.strip() for f in fences if f.strip()] if fences else [text]
+
+    new_chars: Dict[str, Dict[str, str]] = {}
+    chapters_out: List[Dict[str, Any]] = []
+    full_scripts: List[Dict[str, Any]] = []
+    truncated = False
+
+    def _merge_nc(nc_map: Dict[str, Dict[str, str]]):
+        for k, v in (nc_map or {}).items():
+            if k not in new_chars:
+                new_chars[k] = v
+
+    for chunk in chunks:
+        # Remove leading/trailing commentary if not fenced
+        if not chunk.startswith("{") and "{" in chunk:
+            chunk = chunk[chunk.find("{") :]
+        try:
+            obj = json.loads(chunk)
+        except json.JSONDecodeError:
+            salv_ch, salv_nc, is_trunc = _salvage_truncated_chapters(chunk)
+            _merge_nc(salv_nc)
+            if salv_ch:
+                truncated = True
+                for ch_obj in salv_ch:
+                    attrs, nc2 = _parse_llm_attributions(ch_obj)
+                    _merge_nc(nc2)
+                    c_idx = _extract_int_id(ch_obj.get("c"))
+                    chapters_out.append({"chapter_idx": c_idx, "attributions": attrs})
+                continue
+            if is_trunc:
+                truncated = True
+                continue
+            raise ValueError("Could not parse valid JSON from pasted LLM response.")
+
+        if not isinstance(obj, dict):
+            continue
+        if "script" in obj and isinstance(obj["script"], list):
+            full_scripts.append(obj)
+            continue
+
+        # Multi-chapter batch format: {"new_characters": {...}, "chapters": [{"c": 2, "a": {...}}]}
+        if isinstance(obj.get("chapters"), list):
+            _, root_nc = _parse_llm_attributions(obj)
+            _merge_nc(root_nc)
+            for ch_obj in obj["chapters"]:
+                if not isinstance(ch_obj, dict):
+                    continue
+                attrs, nc2 = _parse_llm_attributions(ch_obj)
+                _merge_nc(nc2)
+                c_idx = _extract_int_id(ch_obj.get("c", ch_obj.get("chapter_idx")))
+                chapters_out.append({"chapter_idx": c_idx, "attributions": attrs})
+            continue
+
+        # Single-chapter compact format
+        attrs, nc = _parse_llm_attributions(obj)
+        _merge_nc(nc)
+        c_idx = _extract_int_id(obj.get("c", obj.get("chapter_idx")))
+        if attrs:
+            chapters_out.append({"chapter_idx": c_idx, "attributions": attrs})
+
+    return {
+        "new_characters": new_chars,
+        "chapters": chapters_out,
+        "full_scripts": full_scripts,
+        "truncated": truncated,
+    }
 
 
 def build_external_tag_only_prompt(title: str, raw_text: str, known_characters: Dict[str, Any]) -> str:

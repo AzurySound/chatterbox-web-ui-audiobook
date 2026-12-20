@@ -28,11 +28,18 @@ Built on top of **ResembleAI Chatterbox** (`Original 500M` and `Turbo 350M`), it
   - Works with local **Ollama** models (`qwen2.5:14b`, `gemma4:26b`, `gemma4:e4b`, auto-discovered from server/disk) using **strict JSON Schema**, flexible fallback parsing, automatic **coverage retry**, and **vocative guardrails** (`"Zorian! Over here!"` is never misattributed to Zorian).
   - Benchmarked **~98% real accuracy** on *Mother of Learning* Chapter 2 with `qwen2.5:14b` (~2 min for 201 dialogue lines, `100%` coverage).
   - Live **window-by-window progress bar**, **pre-run time estimate**, **Elapsed / ETA**, calibrated speed (`scratch/llm_speed_stats.json`), soft **Stop**, and automatic VRAM protection (blocks during TTS generation, unloads idle TTS before Ollama runs).
-  - Also supports external LLMs (Gemini / ChatGPT / Claude) with compact **Tag-Only** export/import so web chats never truncate mid-chapter.
+  - Also supports external LLMs (Gemini / ChatGPT / Claude) with a guided **3-step batch Tag-Only workflow** (`~800 dlg` / `~400 dlg` / `1 ch` / `All remaining`, copy/download prompt, paste & import JSON with partial salvage) so web chats never truncate mid-chapter.
+- **Performance Profiles (Benchmark-Tuned):**
+  - **🌿 Eco (Background):** `Original 500M · BF16 · 1w` (~5–7 GB VRAM) — safe while working, browsing, or running on a laptop with a second monitor.
+  - **🚀 Fast Quality** *(default)*: `Original 500M · BF16 · 3w` (~13–16 GB VRAM) — best quality/speed balance on the measured RTX 5090 scaling plateau.
+  - **⚡ Express (Turbo):** `Turbo 350M · BF16 · 3w` (~12–15 GB VRAM, ~1.7× faster, supports `[laugh]`/`[sigh]` tags). *Trade-off: flatter intonation and lower voice expressiveness than Original 500M (best for non-fiction or drafts).*
+  - Legacy `studio_settings.json` files auto-migrate to the matching profile on load.
 - **Two-Phase Parallel GPU Synthesis & Whisper QA:**
   - Isolated GPU worker subprocess (`tts_worker.py`) with automatic **CUDA crash/OOM recovery** and lazy VRAM auto-unload.
+  - **Dynamic LPT queue** (longest segments first) for both Solo and Full-Cast synthesis, **shared thread-safe LRU `conds` cache** across workers and chapters, **parallel Phase B retries** across all active workers, async disk cache writes, and cross-thread RNG race fix.
   - Hash-keyed per-segment disk caching (`seg_XXXX_<hash8>.wav`): editing a single character's voice or speaker tag re-synthesizes only the changed lines.
-  - Batched **Whisper QA Gate** (`off` / `fast` / `strict`), **Context Padding** for short lines (`"Advice?"`), clipping/CPS checks, targeted retries, and clickable `⚠ N QA` badges in the chapter list.
+  - Batched **Whisper QA Gate** (`off` / `fast` / `strict`), preferring **`faster-whisper` (CPU INT8, 0 GB GPU VRAM)** when installed with automatic `transformers` fallback and **offline local-cache retry**.
+  - **Context Padding** for short lines (`"Advice?"`), clipping/CPS checks, targeted retries, and clickable `⚠ N QA` badges in the chapter list.
   - Clean studio post-processing: RMS-normalized reference voices (`-23.0 dBFS`), edge click/breath trimming (`smart_trim_edges`), smooth fades (`14 ms`), contextual pacing pauses, pure silence between lines, and optional **-16.4 LUFS** M4B mastering (`44.1 kHz / 128k AAC`).
 - **Voice Studio & Smart Multi-Factor Casting:**
   - Acoustic **F0 pitch / RMS / duration profiler** (`voice_library_tools.py`), auto-run on upload.
@@ -119,8 +126,9 @@ flowchart TD
 | `api_server.py` | FastAPI REST & SSE server (`/api/projects`, `/api/director/*`, `/api/casting/*`, `/api/voices/*`, `/api/events`). |
 | `studio_service.py` | Project lifecycle, chapter/QA caches, voice test cache, GPU telemetry, and `JobManager` (audio & M4B jobs). |
 | `tts_worker.py` | Isolated GPU subprocess host with IPC, lazy model loading, and clean VRAM teardown. |
-| `tts_generator.py` | Chunking, multi-worker CUDA synthesis, hash-keyed segment caching, two-phase QA orchestration. |
-| `qa_gate.py` | Clipping & CPS checks, Context Padding for short lines, `WhisperVerifier` batched ASR. |
+| `tts_generator.py` | Chunking, dynamic LPT multi-worker CUDA synthesis, shared LRU `conds` cache, async segment cache writes, parallel Phase B QA retries. |
+| `qa_gate.py` | Clipping & CPS checks, Context Padding for short lines, `WhisperVerifier` (`faster-whisper` CPU INT8 + `transformers` offline fallback). |
+| `benchmark_workers.py` | Standalone isolated-subprocess GPU benchmark harness (`--suite 1..4`) with `nvidia-smi` telemetry & Markdown/CSV/JSON reports. |
 | `audio_postprocess.py` | Reference RMS normalization, `smart_trim_edges`, fades, contextual pauses, DSP `role_fx`, `STUDIO_MASTERING_AF`. |
 | `llm_director.py` | Lossless segmenter, EPUB quote normalizer, Ollama schema caller, vocative guardrails, `TaggingManager`, ETA estimator. |
 | `script_director.py` | External prompt builder, script validator, Casting Passport, and multi-factor `score_voice_for_character` casting. |
@@ -145,7 +153,7 @@ flowchart TD
 ### Installation
 
 ```bash
-git clone https://github.com/YoloAsh/chatterbox-web-ui-audiobook.git
+git clone https://github.com/AzurySound/chatterbox-web-ui-audiobook.git
 cd chatterbox-web-ui-audiobook
 
 python -m venv venv_cuda
@@ -170,7 +178,21 @@ Open **`http://127.0.0.1:7860`** in your browser.
 | --- | --- |
 | `.\venv_cuda\Scripts\python.exe tag_book_llm.py --project "<Book>" --chapter 2 --model qwen2.5:14b` | Tag a single chapter using a local Ollama model (use `--all` for the whole book). |
 | `.\venv_cuda\Scripts\python.exe run_book_v2.py --project "<Book>" --chapter 1 --workers 4 --qa-mode fast` | Run Full-Cast synthesis and optional M4B build (`--build-m4b`) from CLI. |
+| `.\venv_cuda\Scripts\python.exe benchmark_workers.py --suite 1` | Run isolated worker-scaling benchmarks with live `nvidia-smi` telemetry (outputs to `scratch/benchmarks/`). |
 | `.\venv_cuda\Scripts\python.exe batch_voice_harvester.py` | Harvest clean voice reference clips from a local audiobook. |
+
+### Optional: Zero-VRAM Whisper QA (`faster-whisper`)
+```powershell
+.\venv_cuda\Scripts\python.exe -m pip install faster-whisper
+```
+When installed, `WhisperVerifier` automatically switches to CTranslate2 `INT8` on CPU (**0 GB GPU VRAM**).
+
+### Parallel Worker Benchmarks (RTX 5090 Laptop GPU, 24 GB)
+Across 20 isolated subprocess runs (40-segment Full-Cast slice + 40 uniform Solo chunks from *Mother of Learning*):
+- **Original 500M BF16 (Full-Cast, `qa=off`):** `1w` 239.6s (0.90× RTF) → `2w` 189.7s (1.26×) → **`3w` 122.5s (1.96×, 1.74× RTF)** → `4w` 118.6s (+3.2% vs 3w) → `5w` 124.8s (slower, `21.6–23.4 GB` VRAM WDDM spillover zone).
+- **Original 500M BF16 (Solo long chunks):** `1w` 693.1s (0.67× RTF) → **`3w` 310.2s (2.23× speedup, 74% efficiency, 1.50× RTF)**.
+- **Turbo 350M BF16 (Full-Cast, `qa=fast`):** **`3w` 85.2s (2.54× RTF, 42.3 ch/s, ~39 W)** vs Original `3w` 147.0s (1.47× RTF).
+- **Bottleneck:** RTX 5090 averaged only **20–41% GPU utilization (39–68 W)** — Chatterbox's autoregressive Python loop is CPU/GIL/launch-latency bound, making **`3w`** the clear practical sweet spot.
 
 ---
 
@@ -182,7 +204,7 @@ node --check static/app.js
 node --check static/director.js
 node --check static/voice_studio.js
 
-# Backend unit & contract tests (37 tests)
+# Backend unit & contract tests (38 tests)
 .\venv_cuda\Scripts\python.exe -m unittest tests/test_studio_v2_pipeline.py tests/test_cuda_resilience.py
 ```
 

@@ -374,6 +374,7 @@ def get_project_detail(project_name: str) -> Dict[str, Any]:
         "meta_title": meta_title or project_name,
         "meta_author": meta_author or "Chatterbox TTS",
         "voice": voice_name,
+        "performance_profile": studio.get("performance_profile", "fast_quality"),
         "model_type": model_type,
         "mode": studio["mode"],
         "num_workers": studio["num_workers"],
@@ -817,12 +818,21 @@ class JobManager:
             if self._state["status"] != "idle":
                 raise RuntimeError(f"A job is already running ({self._state['status']}).")
 
+        from progress_manager import PERFORMANCE_PROFILES
         detail = get_project_detail(project_name)
         overrides = overrides or {}
         voice_name = overrides.get("voice", detail["voice"])
-        model_type = overrides.get("model_type", detail["model_type"])
-        mode_label = overrides.get("mode", detail["mode"])
-        num_workers = max(1, min(6, int(overrides.get("num_workers", detail["num_workers"]))))
+        prof_override = overrides.get("performance_profile")
+        if prof_override and prof_override in PERFORMANCE_PROFILES:
+            spec = PERFORMANCE_PROFILES[prof_override]
+            model_type = spec["model_type"]
+            mode_label = spec["mode"]
+            num_workers = spec["num_workers"]
+        else:
+            model_type = overrides.get("model_type", detail["model_type"])
+            mode_label = overrides.get("mode", detail["mode"])
+            max_w = int(os.environ.get("CHATTERBOX_MAX_WORKERS", "3"))
+            num_workers = max(1, min(max_w, int(overrides.get("num_workers", detail["num_workers"]))))
         auto_compile = bool(overrides.get("auto_compile", detail["auto_compile"]))
 
         save_voice_setting(project_name, voice_name, model_type=model_type)
@@ -833,6 +843,7 @@ class JobManager:
             auto_compile=auto_compile,
             m4b_title=detail["title"],
             m4b_author=detail["author"],
+            performance_profile=prof_override if (prof_override in PERFORMANCE_PROFILES) else None,
         )
 
         backend_mode = _MODE_TO_BACKEND.get(mode_label, "turbo")

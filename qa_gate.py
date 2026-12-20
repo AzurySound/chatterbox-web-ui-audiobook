@@ -123,16 +123,43 @@ def strip_leading_anchor_by_pause(wav, sr, min_pause_ms=110, search_max_s=1.8):
 
 
 class WhisperVerifier:
-    """Lazy-loaded Whisper ASR verifier for automated QA checks."""
+    """Lazy-loaded Whisper ASR verifier for automated QA checks.
 
-    def __init__(self, model_name="openai/whisper-base.en", device=None):
+    Prefers faster-whisper (CTranslate2 INT8 on CPU -> 0 GB GPU VRAM) when installed,
+    and falls back to transformers pipeline with offline local-cache resilience.
+    """
+
+    def __init__(self, model_name="openai/whisper-base.en", device=None, backend="auto"):
         self.model_name = model_name
         self.device = device
+        self.backend = backend
         self._pipe = None
+        self._fw_model = None
+        self._active_backend = None
 
     def _ensure_loaded(self):
-        if self._pipe is not None:
+        if self._active_backend is not None:
             return
+
+        # 1. Preferred: faster-whisper on CPU INT8 (frees 1.1-1.6 GB GPU VRAM!)
+        if self.backend in ("auto", "faster-whisper"):
+            try:
+                from faster_whisper import WhisperModel
+                fw_name = self.model_name.split("/")[-1].replace("whisper-", "")
+                try:
+                    self._fw_model = WhisperModel(fw_name, device="cpu", compute_type="int8")
+                except Exception:
+                    # Offline fallback if HF hub times out and model is already cached locally
+                    self._fw_model = WhisperModel(fw_name, device="cpu", compute_type="int8", local_files_only=True)
+                self._active_backend = "faster-whisper"
+                return
+            except ImportError:
+                if self.backend == "faster-whisper":
+                    raise
+            except Exception as e:
+                print(f"Warning: faster-whisper init failed ({e}); falling back to transformers.")
+
+        # 2. Fallback: transformers pipeline with offline local-cache retry
         import torch
         from transformers import pipeline
 
@@ -142,12 +169,23 @@ class WhisperVerifier:
         else:
             dev = self.device
             dtype = torch.float16 if dev != -1 else torch.float32
-        self._pipe = pipeline(
-            "automatic-speech-recognition",
-            model=self.model_name,
-            device=dev,
-            dtype=dtype,
-        )
+        try:
+            self._pipe = pipeline(
+                "automatic-speech-recognition",
+                model=self.model_name,
+                device=dev,
+                dtype=dtype,
+            )
+        except Exception as net_err:
+            print(f"Warning: HF Whisper load failed ({net_err}); retrying offline from local cache...")
+            self._pipe = pipeline(
+                "automatic-speech-recognition",
+                model=self.model_name,
+                device=dev,
+                dtype=dtype,
+                model_kwargs={"local_files_only": True},
+            )
+        self._active_backend = "transformers"
 
     @staticmethod
     def _to_16k(wav, sr):
@@ -165,17 +203,25 @@ class WhisperVerifier:
             import librosa
             return librosa.resample(arr, orig_sr=sr, target_sr=16000).astype(np.float32)
 
+    def _transcribe_fw(self, arr_16k):
+        segs, _ = self._fw_model.transcribe(arr_16k, beam_size=1, vad_filter=False, language="en")
+        return " ".join(s.text.strip() for s in segs if s.text).strip()
+
     def transcribe(self, wav, sr):
         self._ensure_loaded()
         arr = self._to_16k(wav, sr)
+        if self._active_backend == "faster-whisper":
+            return self._transcribe_fw(arr)
         res = self._pipe({"array": arr, "sampling_rate": 16000})
         return (res.get("text") or "").strip()
 
     def transcribe_batch(self, wav_list, sr, batch_size=16):
-        """Transcribe a batch of waveforms quickly on GPU (much faster than sequential calls)."""
+        """Transcribe a batch of waveforms efficiently (0 GB VRAM with faster-whisper CPU)."""
         if not wav_list:
             return []
         self._ensure_loaded()
+        if self._active_backend == "faster-whisper":
+            return [self._transcribe_fw(self._to_16k(w, sr)) for w in wav_list]
         inputs = [{"array": self._to_16k(w, sr), "sampling_rate": 16000} for w in wav_list]
         outputs = self._pipe(inputs, batch_size=max(1, int(batch_size)))
         return [(o.get("text") or "").strip() for o in outputs]

@@ -184,6 +184,11 @@ function renderSidebar() {
   });
 }
 
+function isVerifiedFullCast(c) {
+  const tb = String(c?.tagged_by || '');
+  return tb.startsWith('llm:') || tb === 'external_llm' || tb === 'manual';
+}
+
 function renderHeader() {
   const p = state.activeProject;
   if (!p) {
@@ -196,8 +201,9 @@ function renderHeader() {
   $('headerBookTitle').textContent = p.title;
   $('headerBookProgressPill').classList.remove('hidden');
   $('headerBookProgressPill').textContent = `${p.progress_pct}% · ${p.done_chapters}/${p.total_chapters} ch`;
-  const fcMeta = p.full_cast_chapters > 0
-    ? ` · ${p.full_cast_enabled !== false ? '🎭' : 'Solo'} ${p.full_cast_chapters}/${p.total_chapters} scripts`
+  const verifiedCount = (p.chapters || []).filter(isVerifiedFullCast).length;
+  const fcMeta = verifiedCount > 0
+    ? ` · ${p.full_cast_enabled !== false ? '🎭' : 'Solo'} ${verifiedCount}/${p.total_chapters} tagged`
     : '';
   $('headerBookMeta').textContent = `${p.author} · ${p.voice.replace(/\.(mp3|wav)$/i, '')}${fcMeta}`;
   $('compileM4bLabel').textContent = p.has_m4b ? 'Download M4B' : 'Compile M4B';
@@ -228,7 +234,59 @@ function renderGpu() {
   }
 }
 
+function renderWorkflowStepper() {
+  const el = $('workflowStepper');
+  if (!el) return;
+  if (localStorage.getItem('chatterbox_hide_stepper') === '1') {
+    el.classList.add('hidden');
+    return;
+  }
+  const p = state.activeProject;
+  if (!p) {
+    el.classList.add('hidden');
+    return;
+  }
+  const totalCh = p.total_chapters || 0;
+  const llmTagged = (p.chapters || []).filter(c => {
+    const tb = String(c.tagged_by || '');
+    return tb.startsWith('llm:') || tb === 'external_llm' || tb === 'manual' || tb === 'no_dialogue';
+  }).length;
+  const tagDone = totalCh > 0 && llmTagged >= totalCh;
+  const genDone = totalCh > 0 && (p.done_chapters || 0) >= totalCh;
+  const hasVoices = state.voices.length > 1;
+  const nextStep = !tagDone ? 2 : (!hasVoices ? 3 : 4);
+
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <button type="button" class="wf-step done" id="wfStep1" title="Book loaded">
+      <span class="wf-step-num">✓</span><span>1. Book</span>
+    </button>
+    <span class="wf-arrow">›</span>
+    <button type="button" class="wf-step ${tagDone ? 'done' : (nextStep === 2 ? 'active' : '')}" id="wfStep2" title="Tag dialogue speakers with Local or External LLM">
+      <span class="wf-step-num">${tagDone ? '✓' : '2'}</span><span>Tag Dialogue · ${llmTagged}/${totalCh}</span>
+    </button>
+    <span class="wf-arrow">›</span>
+    <button type="button" class="wf-step ${hasVoices ? 'done' : (nextStep === 3 ? 'active' : '')}" id="wfStep3" title="Review character voices & exclusions">
+      <span class="wf-step-num">${hasVoices ? '✓' : '3'}</span><span>Cast Voices</span>
+    </button>
+    <span class="wf-arrow">›</span>
+    <button type="button" class="wf-step ${genDone ? 'done' : (nextStep === 4 ? 'active' : '')}" id="wfStep4" title="Generate chapters & compile M4B">
+      <span class="wf-step-num">${genDone ? '✓' : '4'}</span><span>Generate · ${p.done_chapters || 0}/${totalCh}</span>
+    </button>
+    <button type="button" class="btn btn-ghost btn-icon-sm wf-close" id="wfHideBtn" title="Hide workflow bar">×</button>
+  `;
+  $('wfStep1').onclick = openNewBookModal;
+  $('wfStep2').onclick = () => openDirectorDrawer({ tab: 'script' });
+  $('wfStep3').onclick = () => openDirectorDrawer({ tab: 'casting' });
+  $('wfStep4').onclick = () => $('engineConfigBtn').click();
+  $('wfHideBtn').onclick = () => {
+    localStorage.setItem('chatterbox_hide_stepper', '1');
+    el.classList.add('hidden');
+  };
+}
+
 function renderChapters() {
+  renderWorkflowStepper();
   const p = state.activeProject;
   const container = $('chapterListContainer');
   container.innerHTML = '';
@@ -239,7 +297,19 @@ function renderChapters() {
 
   if (!p) {
     $('selectionSummary').textContent = '0 of 0 selected';
-    container.innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--muted-foreground);font-size:12.5px;">Create or select an audiobook project to view chapters.</div>`;
+    container.innerHTML = `
+      <div class="empty-guide">
+        <div style="font-size:16px;font-weight:700;">Welcome to Chatterbox Audiobook Studio</div>
+        <div style="font-size:12.5px;color:var(--muted-foreground);">Turn any EPUB into a studio-mastered, Full-Cast M4B audiobook in 3 simple steps:</div>
+        <div class="empty-guide-steps">
+          <div class="empty-guide-step"><strong>1. Upload EPUB</strong>Pick a book file to parse chapters automatically.</div>
+          <div class="empty-guide-step"><strong>2. Tag &amp; Cast</strong>Use local Ollama or Gemini/ChatGPT to label speakers &amp; voices.</div>
+          <div class="empty-guide-step"><strong>3. Generate M4B</strong>Synthesize on GPU with Whisper QA &amp; loudness mastering.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-lg" id="emptyUploadBtn" style="margin:4px auto 0;">+ Upload EPUB</button>
+      </div>`;
+    const ub = $('emptyUploadBtn');
+    if (ub) ub.onclick = openNewBookModal;
     return;
   }
 
@@ -342,7 +412,7 @@ function renderChapters() {
       </div>
       <div class="chapter-row-right">
         ${qaBadge}
-        ${c.has_script ? `
+        ${isVerifiedFullCast(c) ? `
           <button type="button" class="pill pill-btn ${c.full_cast ? 'pill-primary' : 'pill-muted'} fc-toggle-btn" title="${c.full_cast ? 'Full-Cast ON for this chapter (click to switch to Solo)' : 'Solo mode for this chapter (click to enable Full-Cast)'}">
             ${c.full_cast ? '🎭 Full-Cast' : 'Solo'}
           </button>` : ''}
@@ -508,6 +578,19 @@ function _formatActiveTelemetry(j, elapsedSecOverride) {
   return `Elapsed ${elapsedStr} · ETA ${j.eta || 'Estimating...'}${speed} · ${j.active_workers || 1}w · ${modeTag} · ${model}${stage}`;
 }
 
+const PROFILE_LABELS = {
+  eco: 'Eco · 1w',
+  fast_quality: 'Fast Quality · 3w',
+  express: 'Express (Turbo) · 3w',
+};
+
+function _projectProfile(p) {
+  if (!p) return 'fast_quality';
+  if (p.performance_profile && PROFILE_LABELS[p.performance_profile]) return p.performance_profile;
+  if (p.model_type === 'turbo') return 'express';
+  return (p.num_workers || 3) <= 1 ? 'eco' : 'fast_quality';
+}
+
 function renderDock() {
   const p = state.activeProject;
   const busy = state.job.status !== 'idle';
@@ -550,18 +633,17 @@ function renderDock() {
   }
 
   $('dockVoiceName').textContent = p.voice.replace(/\.(mp3|wav)$/i, '');
-  $('dockEngineMeta').textContent = `${p.model_type === 'turbo' ? 'Turbo 350M' : 'Original 500M'} · ${p.mode} · ${p.num_workers}w`;
+  const prof = _projectProfile(p);
+  $('dockEngineMeta').textContent = PROFILE_LABELS[prof] || `${p.model_type === 'turbo' ? 'Turbo 350M' : 'Original 500M'} · ${p.num_workers}w`;
 
   if (state.voices.length) $('engineVoiceSelect').value = p.voice;
-  $('engineModeSelect').value = p.mode;
-  $('engineWorkersSlider').value = p.num_workers;
+  if ($('engineModeSelect')) $('engineModeSelect').value = p.mode;
+  if ($('engineWorkersSlider')) $('engineWorkersSlider').value = p.num_workers;
   $('autoCompileChk').checked = !!p.auto_compile;
   if ($('fullCastChk')) $('fullCastChk').checked = p.full_cast_enabled !== false;
   if ($('engineQaModeSelect')) $('engineQaModeSelect').value = p.qa_mode || 'fast';
   if ($('masteringChk')) $('masteringChk').checked = p.mastering !== false;
-  const perGb = p.model_type === 'turbo' ? 4.0 : 4.5;
-  $('workersValueLabel').textContent = `${p.num_workers} worker${p.num_workers > 1 ? 's' : ''} (~${(p.num_workers * perGb).toFixed(1)} GB)`;
-  document.querySelectorAll('.model-card').forEach(b => b.classList.toggle('active', b.dataset.model === p.model_type));
+  document.querySelectorAll('.profile-card').forEach(b => b.classList.toggle('active', b.dataset.profile === prof));
 
   const pendingSel = p.chapters.filter(c => c.selected && c.status !== 'done');
   const preludePending = p.prelude.enabled && p.prelude.status !== 'done';
@@ -1061,13 +1143,15 @@ $('closeModalBtn').onclick = closeModal;
 $('modalOverlay').onclick = (e) => { if (e.target === $('modalOverlay')) closeModal(); };
 
 $('engineVoiceSelect').onchange = (e) => saveProjectEngineSettings({ voice: e.target.value });
-$('engineModeSelect').onchange = (e) => saveProjectEngineSettings({ mode: e.target.value });
-$('engineWorkersSlider').oninput = (e) => {
-  if (!state.activeProject) return;
-  state.activeProject.num_workers = parseInt(e.target.value, 10);
-  renderDock();
-};
-$('engineWorkersSlider').onchange = (e) => saveProjectEngineSettings({ num_workers: parseInt(e.target.value, 10) });
+if ($('engineModeSelect')) $('engineModeSelect').onchange = (e) => saveProjectEngineSettings({ mode: e.target.value });
+if ($('engineWorkersSlider')) {
+  $('engineWorkersSlider').oninput = (e) => {
+    if (!state.activeProject) return;
+    state.activeProject.num_workers = parseInt(e.target.value, 10);
+    renderDock();
+  };
+  $('engineWorkersSlider').onchange = (e) => saveProjectEngineSettings({ num_workers: parseInt(e.target.value, 10) });
+}
 $('autoCompileChk').onchange = (e) => saveProjectEngineSettings({ auto_compile: e.target.checked });
 if ($('fullCastChk')) {
   $('fullCastChk').onchange = async (e) => {
@@ -1082,8 +1166,8 @@ if ($('engineQaModeSelect')) {
 if ($('masteringChk')) {
   $('masteringChk').onchange = (e) => saveProjectEngineSettings({ mastering: e.target.checked });
 }
-document.querySelectorAll('.model-card').forEach(b => {
-  b.onclick = () => saveProjectEngineSettings({ model_type: b.dataset.model });
+document.querySelectorAll('.profile-card').forEach(b => {
+  b.onclick = () => saveProjectEngineSettings({ performance_profile: b.dataset.profile });
 });
 
 $('unloadVramBtn').onclick = async () => {

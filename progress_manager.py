@@ -220,9 +220,31 @@ def load_model_type_setting(book_title: str) -> str:
     return "original"
 
 
+PERFORMANCE_PROFILES = {
+    "eco": {"model_type": "original", "mode": "Fast AMP", "num_workers": 1, "label": "Eco"},
+    "fast_quality": {"model_type": "original", "mode": "Fast AMP", "num_workers": 3, "label": "Fast Quality"},
+    "express": {"model_type": "turbo", "mode": "Fast AMP", "num_workers": 3, "label": "Express"},
+}
+
+
+def resolve_performance_profile(profile=None, model_type=None, num_workers=None) -> str:
+    """Resolve a canonical performance profile ('eco' | 'fast_quality' | 'express')."""
+    p = str(profile or "").strip().lower()
+    if p in PERFORMANCE_PROFILES:
+        return p
+    if str(model_type or "").strip().lower() == "turbo":
+        return "express"
+    try:
+        nw = int(num_workers) if num_workers is not None else 3
+    except Exception:
+        nw = 3
+    return "eco" if nw <= 1 else "fast_quality"
+
+
 DEFAULT_STUDIO_SETTINGS = {
+    "performance_profile": "fast_quality",
     "mode": "Fast AMP",
-    "num_workers": 1,
+    "num_workers": 3,
     "auto_compile": True,
     "full_cast_enabled": True,
     "disabled_full_cast": [],
@@ -236,7 +258,7 @@ DEFAULT_STUDIO_SETTINGS = {
 def save_studio_settings(
     book_title: str,
     mode: str = "Fast AMP",
-    num_workers: int = 1,
+    num_workers: int = 3,
     auto_compile: bool = True,
     m4b_title: str = "",
     m4b_author: str = "",
@@ -244,6 +266,7 @@ def save_studio_settings(
     disabled_full_cast=None,
     qa_mode=None,
     mastering=None,
+    performance_profile=None,
 ):
     cur = load_studio_settings(book_title)
     fc_en = cur["full_cast_enabled"] if full_cast_enabled is None else bool(full_cast_enabled)
@@ -252,7 +275,13 @@ def save_studio_settings(
     if qm not in ("fast", "strict", "off"):
         qm = "fast"
     mast = cur.get("mastering", True) if mastering is None else bool(mastering)
+    prof = (
+        resolve_performance_profile(performance_profile)
+        if performance_profile is not None
+        else resolve_performance_profile(cur.get("performance_profile"), num_workers=num_workers)
+    )
     _write_json(book_title, "studio_settings.json", {
+        "performance_profile": prof,
         "mode": mode if mode in ("Fast AMP", "Standard", "In-Memory") else "Fast AMP",
         "num_workers": max(1, min(6, int(num_workers))),
         "auto_compile": bool(auto_compile),
@@ -268,7 +297,11 @@ def save_studio_settings(
 def load_studio_settings(book_title: str) -> dict:
     data = _read_json(book_title, "studio_settings.json", default=None)
     if isinstance(data, dict):
-        return {**DEFAULT_STUDIO_SETTINGS, **data}
+        merged = {**DEFAULT_STUDIO_SETTINGS, **data}
+        if not data.get("performance_profile"):
+            mt = load_model_type_setting(book_title)
+            merged["performance_profile"] = resolve_performance_profile(None, model_type=mt, num_workers=data.get("num_workers"))
+        return merged
     return dict(DEFAULT_STUDIO_SETTINGS)
 
 

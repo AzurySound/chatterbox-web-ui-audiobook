@@ -409,6 +409,9 @@ code, .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 }
 .setup-tab.active { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-sm); }
 .model-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.profile-grid { display: flex; flex-direction: column; gap: 6px; }
+.profile-card { width: 100%; padding: 8px 10px; text-align: left; }
+.profile-note { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); font-size: 10.5px; line-height: 1.3; color: var(--warning, #d97706); }
 .model-card {
   padding: 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--background);
   text-align: left; font-size: 12px; cursor: pointer;
@@ -511,6 +514,71 @@ code, .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 }
 .meta-toggle:hover { color: var(--foreground); }
 .meta-toggle.active { background: var(--primary); color: var(--primary-foreground); }
+
+/* Guided Workflow Stepper */
+.wf-stepper {
+  display: flex; align-items: center; gap: 6px; padding: 7px 20px;
+  border-bottom: 1px solid var(--border); background: var(--card);
+  flex-shrink: 0; overflow-x: auto;
+}
+.wf-step {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px;
+  border-radius: 9999px; border: 1px solid var(--border); background: var(--background);
+  font-size: 11.5px; color: var(--muted-foreground); cursor: pointer;
+  white-space: nowrap; transition: border-color 0.15s, background 0.15s;
+}
+.wf-step:hover { border-color: var(--primary); color: var(--foreground); }
+.wf-step.active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary); font-weight: 600;
+}
+.wf-step.done {
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  color: var(--success);
+}
+.wf-step-num {
+  width: 17px; height: 17px; border-radius: 9999px; font-size: 10px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.wf-arrow { color: var(--border); font-size: 12px; user-select: none; }
+.wf-close { margin-left: auto; flex-shrink: 0; }
+
+/* First-run Empty State */
+.empty-guide {
+  max-width: 520px; margin: 48px auto; padding: 28px 24px;
+  border-radius: 16px; border: 1px solid var(--border); background: var(--card);
+  text-align: center; display: flex; flex-direction: column; gap: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.empty-guide-steps {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: left;
+  font-size: 11.5px; color: var(--muted-foreground);
+}
+.empty-guide-step {
+  padding: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--background);
+}
+.empty-guide-step strong { display: block; color: var(--foreground); margin-bottom: 3px; font-size: 12px; }
+
+/* External LLM Batch cards */
+.ext-step-card {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--background);
+  padding: 11px 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.ext-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ext-step-title { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.ext-step-badge {
+  width: 18px; height: 18px; border-radius: 9999px; font-size: 10.5px; font-weight: 700;
+  background: var(--primary); color: var(--primary-foreground);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.ext-batch-nav {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+  font-size: 11.5px;
+}
 
 @media (max-width: 780px) {
   .brand-name, .hide-sm { display: none; }

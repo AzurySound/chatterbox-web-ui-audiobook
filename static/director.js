@@ -547,239 +547,425 @@ async function openDirectorDrawer(opts = {}) {
     el.textContent = len ? `${len.toLocaleString()} chars · ~${Math.round(len / 4).toLocaleString()} tok` : '';
   };
 
+  let scriptMode = localStorage.getItem('chatterbox_script_mode') || 'external'; // 'local' | 'external'
+  let extBatchSize = 800;
+  let extSkipTagged = true;
+  let extFollowUp = false;
+  let extBatchIdx = 0;
+  let extBatchesData = { total_chapters: chapters.length, tagged_chapters: 0, batches: [] };
+
   const renderScriptTab = () => {
     const content = $('dirTabContent');
-    const modelOpts = localModels.map(m =>
-      `<option value="${esc(m)}" ${m === selectedLocalModel ? 'selected' : ''}>${esc(m)}</option>`
-    ).join('');
-    const selectedChaps = (proj.chapters || []).filter(c => c.selected);
-    content.innerHTML = `
-      <div class="dir-section">
-        <label class="dir-label">Single Chapter</label>
-        <div class="dir-row">
-          <select id="dirChapterSelect" class="select">${chapterOpts(selectedChapterIdx)}</select>
-          <select id="dirPromptModeSelect" class="select" style="width:155px;flex:none;" title="Prompt format for external LLM">
-            <option value="tag_only">Tag-Only (Compact)</option>
-            <option value="full_json">Full JSON</option>
-          </select>
-          <button type="button" id="dirGenPromptBtn" class="btn">Build Prompt</button>
-        </div>
-      </div>
-
-      <div class="dir-section" style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--background);">
-        <div class="dir-label-row">
-          <label class="dir-label" for="dirLocalModelSelect">Auto-Tag with Local LLM (Ollama)</label>
-          <span class="pill pill-success" style="font-size:10px;">100% lossless</span>
-        </div>
-        <div class="dir-hint" style="font-size:11.5px;">Preserves every word and tags only speaker + emotion. Run on the selected chapter above or all ${selectedChaps.length} checked chapter(s) from the main list.</div>
-        <div class="dir-row">
-          <select id="dirLocalModelSelect" class="select font-mono" style="font-size:11.5px;">${modelOpts}</select>
-        </div>
-        <div id="dirEstimateBox" class="dir-hint font-mono" style="font-size:11px;line-height:1.5;color:var(--muted-foreground);">Calculating estimate…</div>
-        <div class="dir-row" style="margin-top:2px;">
-          <button type="button" id="dirAutoTagBtn" class="btn btn-primary" style="flex:1;">Tag This Chapter</button>
-          <button type="button" id="dirAutoTagSelectedBtn" class="btn" style="flex:1;" ${selectedChaps.length ? '' : 'disabled'}>Tag Checked (${selectedChaps.length})</button>
-          <button type="button" id="dirAutoTagStopBtn" class="btn btn-danger-soft hidden">Stop</button>
-        </div>
-        <div id="dirTagProgressBox" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px dashed var(--border);">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;">
-            <strong id="dirTagStageTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">Preparing…</strong>
-            <span id="dirTagWinBadge" class="pill pill-primary font-mono tabular-nums" style="flex-shrink:0;">0 / 0 win</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <div class="track" style="flex:1;"><div id="dirTagPctBar" class="fill fill-primary" style="width:0%"></div></div>
-            <span id="dirTagPctText" class="font-mono tabular-nums" style="font-size:11px;width:34px;text-align:right;">0%</span>
-          </div>
-          <div id="dirTagTelemetry" class="font-mono tabular-nums" style="font-size:11px;color:var(--muted-foreground);">Estimating…</div>
-        </div>
-      </div>
-
-      <div class="dir-hint">
-        Or use an external LLM manually: build prompt → run in Gemini / ChatGPT / Claude → paste JSON below.
-      </div>
-
-      <div class="dir-section">
-        <div class="dir-label-row">
-          <label class="dir-label" for="dirPromptBox">1. Prompt for External LLM</label>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span id="dirPromptStats" class="font-mono" style="font-size:11px;color:var(--muted-foreground);"></span>
-            <button type="button" id="dirCopyPromptBtn" class="btn btn-sm">Copy</button>
-          </div>
-        </div>
-        <textarea id="dirPromptBox" class="textarea textarea-autogrow font-mono" style="font-size:11px;" placeholder="Click 'Build Prompt' to generate copy-paste prompt…">${esc(promptDraft)}</textarea>
-      </div>
-
-      <div class="dir-section">
-        <label class="dir-label" for="dirJsonBox">2. Paste LLM JSON Response</label>
-        <textarea id="dirJsonBox" class="textarea textarea-autogrow font-mono" style="font-size:11px;" placeholder="Paste JSON or markdown json block from LLM…">${esc(jsonDraft)}</textarea>
-        <button type="button" id="dirImportBtn" class="btn btn-primary" style="width:100%;">Import Script &amp; Auto-Cast Missing</button>
+    const modeBar = `
+      <div class="filter-pills" style="width:100%;display:flex;">
+        <button type="button" data-smode="local" class="filter-pill ${scriptMode === 'local' ? 'active' : ''}" style="flex:1;">Local LLM (Ollama)</button>
+        <button type="button" data-smode="external" class="filter-pill ${scriptMode === 'external' ? 'active' : ''}" style="flex:1;">External Chat (Gemini / Claude)</button>
       </div>
     `;
 
-    const refreshEstimates = async () => {
-      const box = $('dirEstimateBox');
-      if (!box) return;
-      const model = $('dirLocalModelSelect')?.value || selectedLocalModel;
-      const checkedIndices = (proj.chapters || []).filter(c => c.selected).map(c => c.index);
-      try {
-        const [oneEst, allEst] = await Promise.all([
-          api('/api/director/estimate', {
+    if (scriptMode === 'local') {
+      const modelOpts = localModels.map(m =>
+        `<option value="${esc(m)}" ${m === selectedLocalModel ? 'selected' : ''}>${esc(m)}</option>`
+      ).join('');
+      const selectedChaps = (proj.chapters || []).filter(c => c.selected);
+      content.innerHTML = `
+        ${modeBar}
+        <div class="dir-hint" style="font-size:11.5px;">Runs automatically on your GPU via Ollama. Preserves 100% of prose and tags only speaker + emotion.</div>
+        <div class="dir-section">
+          <label class="dir-label">Chapter</label>
+          <select id="dirChapterSelect" class="select">${chapterOpts(selectedChapterIdx)}</select>
+        </div>
+        <div class="ext-step-card">
+          <div class="dir-label-row">
+            <label class="dir-label" for="dirLocalModelSelect">Local Ollama Model</label>
+            <span class="pill pill-success" style="font-size:10px;">100% lossless</span>
+          </div>
+          <select id="dirLocalModelSelect" class="select font-mono" style="font-size:11.5px;">${modelOpts}</select>
+          <div id="dirEstimateBox" class="dir-hint font-mono" style="font-size:11px;line-height:1.5;">Calculating estimate…</div>
+          <div class="dir-row" style="margin-top:2px;">
+            <button type="button" id="dirAutoTagBtn" class="btn btn-primary" style="flex:1;">Tag This Chapter</button>
+            <button type="button" id="dirAutoTagSelectedBtn" class="btn" style="flex:1;" ${selectedChaps.length ? '' : 'disabled'}>Tag Checked (${selectedChaps.length})</button>
+            <button type="button" id="dirAutoTagStopBtn" class="btn btn-danger-soft hidden">Stop</button>
+          </div>
+          <div id="dirTagProgressBox" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px dashed var(--border);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;">
+              <strong id="dirTagStageTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">Preparing…</strong>
+              <span id="dirTagWinBadge" class="pill pill-primary font-mono tabular-nums" style="flex-shrink:0;">0 / 0 win</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div class="track" style="flex:1;"><div id="dirTagPctBar" class="fill fill-primary" style="width:0%"></div></div>
+              <span id="dirTagPctText" class="font-mono tabular-nums" style="font-size:11px;width:34px;text-align:right;">0%</span>
+            </div>
+            <div id="dirTagTelemetry" class="font-mono tabular-nums" style="font-size:11px;color:var(--muted-foreground);">Estimating…</div>
+          </div>
+        </div>
+      `;
+
+      content.querySelectorAll('[data-smode]').forEach(b => {
+        b.onclick = () => {
+          scriptMode = b.dataset.smode;
+          localStorage.setItem('chatterbox_script_mode', scriptMode);
+          renderScriptTab();
+        };
+      });
+
+      const refreshEstimates = async () => {
+        const box = $('dirEstimateBox');
+        if (!box) return;
+        const model = $('dirLocalModelSelect')?.value || selectedLocalModel;
+        const checkedIndices = (proj.chapters || []).filter(c => c.selected).map(c => c.index);
+        try {
+          const [oneEst, allEst] = await Promise.all([
+            api('/api/director/estimate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ book_title: projectId, chapter_indices: [selectedChapterIdx], model }),
+            }),
+            checkedIndices.length
+              ? api('/api/director/estimate', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ book_title: projectId, chapter_indices: checkedIndices, model }),
+                })
+              : Promise.resolve(null),
+          ]);
+          const calTag = oneEst.calibrated ? '' : ' (est.)';
+          const line1 = `This chapter: ${oneEst.windows} win · ${oneEst.dialogues} dlg · Est. ${oneEst.est_label}${calTag}`;
+          const line2 = allEst
+            ? `<br/>Checked (${allEst.chapters}): ${allEst.windows} win · ${allEst.dialogues.toLocaleString()} dlg · Est. ${allEst.est_label}`
+            : '';
+          box.innerHTML = line1 + line2;
+        } catch (e) {
+          box.textContent = `Estimate unavailable: ${e.message}`;
+        }
+      };
+
+      const startTaggingRun = async (indices) => {
+        if (!indices.length) {
+          showToast('No chapters selected.', 'warning');
+          return;
+        }
+        const model = $('dirLocalModelSelect').value || selectedLocalModel;
+        try {
+          const st = await api('/api/director/auto-tag/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ book_title: projectId, chapter_indices: [selectedChapterIdx], model }),
-          }),
-          checkedIndices.length
-            ? api('/api/director/estimate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ book_title: projectId, chapter_indices: checkedIndices, model }),
-              })
-            : Promise.resolve(null),
-        ]);
-        const calTag = oneEst.calibrated ? '' : ' (est.)';
-        const line1 = `This chapter: ${oneEst.windows} win · ${oneEst.dialogues} dlg · Est. ${oneEst.est_label}${calTag}`;
-        const line2 = allEst
-          ? `<br/>Checked (${allEst.chapters}): ${allEst.windows} win · ${allEst.dialogues.toLocaleString()} dlg · Est. ${allEst.est_label}`
-          : '';
-        box.innerHTML = line1 + line2;
-      } catch (e) {
-        box.textContent = `Estimate unavailable: ${e.message}`;
-      }
-    };
+            body: JSON.stringify({ book_title: projectId, chapter_indices: indices, model }),
+          });
+          state.tagJob = st;
+          _renderTagJobPanel(st);
+        } catch (e) {
+          showToast(`Auto-tag error: ${e.message}`, 'error');
+        }
+      };
 
-    const startTaggingRun = async (indices) => {
-      if (!indices.length) {
-        showToast('No chapters selected.', 'warning');
+      $('dirLocalModelSelect').onchange = (e) => {
+        selectedLocalModel = e.target.value;
+        localStorage.setItem('chatterbox_llm_model', selectedLocalModel);
+        refreshEstimates();
+      };
+      $('dirChapterSelect').onchange = (e) => {
+        selectedChapterIdx = parseInt(e.target.value, 10) || 0;
+        refreshEstimates();
+      };
+      $('dirAutoTagBtn').onclick = () => startTaggingRun([selectedChapterIdx]);
+      $('dirAutoTagSelectedBtn').onclick = () => {
+        const indices = (proj.chapters || []).filter(c => c.selected).map(c => c.index);
+        startTaggingRun(indices);
+      };
+      $('dirAutoTagStopBtn').onclick = async () => {
+        $('dirAutoTagStopBtn').disabled = true;
+        try {
+          const st = await api('/api/director/auto-tag/stop', { method: 'POST' });
+          state.tagJob = st;
+          _renderTagJobPanel(st);
+        } catch (e) {
+          showToast(e.message, 'error');
+        }
+      };
+      _renderTagJobPanel(state.tagJob);
+      refreshEstimates();
+      return;
+    }
+
+    // --- External Chat (Gemini / ChatGPT / Claude) guided 3-step batch workflow ---
+    content.innerHTML = `
+      ${modeBar}
+      <div class="ext-step-card" style="padding:9px 12px;">
+        <div class="dir-label-row">
+          <span class="dir-label" id="extProgLabel">LLM Tagged: …</span>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;color:var(--muted-foreground);">
+            <input id="extSkipTaggedChk" type="checkbox" class="checkbox" ${extSkipTagged ? 'checked' : ''} />
+            <span>Skip already tagged</span>
+          </label>
+        </div>
+        <div class="track"><div id="extProgBar" class="fill fill-success" style="width:0%"></div></div>
+      </div>
+
+      <div class="ext-step-card">
+        <div class="ext-step-head">
+          <span class="ext-step-title"><span class="ext-step-badge">1</span>Choose Batch Size</span>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer;color:var(--muted-foreground);" title="Send shorter 3-line header when continuing in the same LLM chat">
+            <input id="extFollowUpChk" type="checkbox" class="checkbox" ${extFollowUp ? 'checked' : ''} />
+            <span>Follow-up chat</span>
+          </label>
+        </div>
+        <div class="dir-row">
+          <select id="extBatchSizeSelect" class="select input-sm">
+            <option value="800" ${extBatchSize === 800 ? 'selected' : ''}>~800 dialogues (~5 ch · Recommended)</option>
+            <option value="400" ${extBatchSize === 400 ? 'selected' : ''}>~400 dialogues (~2–3 ch · Safer)</option>
+            <option value="1" ${extBatchSize === 1 ? 'selected' : ''}>1 chapter at a time</option>
+            <option value="0" ${extBatchSize === 0 ? 'selected' : ''}>All remaining (for file download)</option>
+          </select>
+        </div>
+        <div class="ext-batch-nav">
+          <button type="button" id="extPrevBatchBtn" class="btn btn-ghost btn-icon-sm">‹</button>
+          <span id="extBatchSummary" class="font-mono" style="text-align:center;flex:1;">Loading batches…</span>
+          <button type="button" id="extNextBatchBtn" class="btn btn-ghost btn-icon-sm">›</button>
+        </div>
+      </div>
+
+      <div class="ext-step-card">
+        <div class="ext-step-head">
+          <span class="ext-step-title"><span class="ext-step-badge">2</span>Send Prompt to LLM</span>
+        </div>
+        <div class="dir-hint" style="font-size:11.5px;">Copy this compact batch and paste it into Gemini, ChatGPT, or Claude. Wait for the JSON reply.</div>
+        <div class="dir-row">
+          <button type="button" id="extCopyBatchBtn" class="btn btn-primary" style="flex:1;">Copy Batch</button>
+          <button type="button" id="extDownloadBtn" class="btn" title="Download batch as a .txt file for file upload">Download .txt</button>
+        </div>
+      </div>
+
+      <div class="ext-step-card">
+        <div class="ext-step-head">
+          <span class="ext-step-title"><span class="ext-step-badge">3</span>Import JSON Response</span>
+          <button type="button" id="extPasteImportBtn" class="btn btn-sm btn-primary" title="Read JSON straight from clipboard and import">Paste &amp; Import</button>
+        </div>
+        <div id="extDropzone" class="dropzone" style="padding:10px;font-size:11.5px;color:var(--muted-foreground);">
+          Drop a <code>.json</code> / <code>.txt</code> reply here, or paste below
+          <input id="extFileInput" type="file" accept=".json,.txt,.md" class="hidden" />
+        </div>
+        <textarea id="dirJsonBox" class="textarea textarea-autogrow font-mono" style="font-size:11px;" placeholder="Paste the LLM JSON response (supports compact multi-chapter, single-chapter, or full script JSON)…">${esc(jsonDraft)}</textarea>
+        <button type="button" id="dirImportBtn" class="btn" style="width:100%;">Import &amp; Advance to Next Batch</button>
+        <div id="extImportReport" class="dir-hint hidden" style="font-size:11.5px;line-height:1.45;"></div>
+      </div>
+    `;
+
+    content.querySelectorAll('[data-smode]').forEach(b => {
+      b.onclick = () => {
+        scriptMode = b.dataset.smode;
+        localStorage.setItem('chatterbox_script_mode', scriptMode);
+        renderScriptTab();
+      };
+    });
+
+    const jsonBox = $('dirJsonBox');
+    const syncJson = () => {
+      jsonDraft = jsonBox.value;
+      autoResizeTextarea(jsonBox, { minHeight: 84, maxHeight: 280 });
+    };
+    jsonBox.oninput = syncJson;
+    requestAnimationFrame(syncJson);
+
+    const renderBatchNav = () => {
+      const total = extBatchesData.total_chapters || 0;
+      const tagged = extBatchesData.tagged_chapters || 0;
+      const pct = total ? Math.round((tagged / total) * 100) : 0;
+      if ($('extProgLabel')) $('extProgLabel').textContent = `LLM Tagged: ${tagged} / ${total} chapters (${pct}%)`;
+      if ($('extProgBar')) $('extProgBar').style.width = `${pct}%`;
+
+      const batches = extBatchesData.batches || [];
+      if (!batches.length) {
+        if ($('extBatchSummary')) $('extBatchSummary').textContent = 'All chapters tagged! 🎉';
+        if ($('extCopyBatchBtn')) $('extCopyBatchBtn').disabled = true;
+        if ($('extDownloadBtn')) $('extDownloadBtn').disabled = true;
         return;
       }
-      const model = $('dirLocalModelSelect').value || selectedLocalModel;
+      if (extBatchIdx >= batches.length) extBatchIdx = 0;
+      const b = batches[extBatchIdx];
+      const firstC = b.chapter_indices[0];
+      const lastC = b.chapter_indices[b.chapter_indices.length - 1];
+      const rangeLbl = firstC === lastC ? `Ch ${firstC}` : `Ch ${firstC}–${lastC}`;
+      if ($('extBatchSummary')) {
+        $('extBatchSummary').textContent = `Batch ${extBatchIdx + 1}/${batches.length} · ${rangeLbl} (${b.dialogues} dlg · ~${Math.round(b.est_in_tokens / 1000)}k in / ~${Math.round(b.est_out_tokens / 1000)}k out)`;
+      }
+      if ($('extCopyBatchBtn')) $('extCopyBatchBtn').disabled = false;
+      if ($('extDownloadBtn')) $('extDownloadBtn').disabled = false;
+    };
+
+    const loadBatches = async () => {
       try {
-        const st = await api('/api/director/auto-tag/start', {
+        const res = await api('/api/director/external/batches', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             book_title: projectId,
-            chapter_indices: indices,
-            model,
+            target_dialogues: extBatchSize,
+            only_untagged: extSkipTagged,
           }),
         });
-        state.tagJob = st;
-        _renderTagJobPanel(st);
+        extBatchesData = res;
+        renderBatchNav();
       } catch (e) {
-        showToast(`Auto-tag error: ${e.message}`, 'error');
+        if ($('extBatchSummary')) $('extBatchSummary').textContent = `Error: ${e.message}`;
       }
     };
 
-    $('dirLocalModelSelect').onchange = (e) => {
-      selectedLocalModel = e.target.value;
-      localStorage.setItem('chatterbox_llm_model', selectedLocalModel);
-      refreshEstimates();
+    $('extSkipTaggedChk').onchange = (e) => {
+      extSkipTagged = e.target.checked;
+      extBatchIdx = 0;
+      loadBatches();
+    };
+    $('extFollowUpChk').onchange = (e) => {
+      extFollowUp = e.target.checked;
+    };
+    $('extBatchSizeSelect').onchange = (e) => {
+      extBatchSize = parseInt(e.target.value, 10);
+      extBatchIdx = 0;
+      loadBatches();
+    };
+    $('extPrevBatchBtn').onclick = () => {
+      const len = (extBatchesData.batches || []).length;
+      if (!len) return;
+      extBatchIdx = (extBatchIdx - 1 + len) % len;
+      renderBatchNav();
+    };
+    $('extNextBatchBtn').onclick = () => {
+      const len = (extBatchesData.batches || []).length;
+      if (!len) return;
+      extBatchIdx = (extBatchIdx + 1) % len;
+      renderBatchNav();
     };
 
-    $('dirAutoTagBtn').onclick = () => startTaggingRun([selectedChapterIdx]);
+    const fetchCurrentPrompt = async () => {
+      const b = (extBatchesData.batches || [])[extBatchIdx];
+      if (!b) return null;
+      return api('/api/director/external/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          book_title: projectId,
+          chapter_indices: b.chapter_indices,
+          follow_up: extFollowUp,
+        }),
+      });
+    };
 
-    $('dirAutoTagStopBtn').onclick = async () => {
-      $('dirAutoTagStopBtn').disabled = true;
+    $('extCopyBatchBtn').onclick = async () => {
+      const btn = $('extCopyBatchBtn');
+      btn.disabled = true;
+      btn.textContent = 'Building…';
       try {
-        const st = await api('/api/director/auto-tag/stop', { method: 'POST' });
-        state.tagJob = st;
-        _renderTagJobPanel(st);
+        const res = await fetchCurrentPrompt();
+        if (!res) return;
+        await navigator.clipboard.writeText(res.prompt);
+        showToast(`Copied ${res.chapters} chapter(s) (~${Math.round(res.est_tokens / 1000)}k tok) to clipboard!`);
+        if (!extFollowUp && (extBatchesData.batches || []).length > 1) {
+          extFollowUp = true;
+          if ($('extFollowUpChk')) $('extFollowUpChk').checked = true;
+        }
+      } catch (e) {
+        showToast(`Copy error: ${e.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Copy Batch';
+      }
+    };
+
+    $('extDownloadBtn').onclick = async () => {
+      try {
+        const res = await fetchCurrentPrompt();
+        if (!res) return;
+        const b = extBatchesData.batches[extBatchIdx];
+        const blob = new Blob([res.prompt], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `tag_batch_ch${b.chapter_indices[0]}-ch${b.chapter_indices[b.chapter_indices.length - 1]}.txt`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Downloaded batch .txt file');
       } catch (e) {
         showToast(e.message, 'error');
       }
     };
 
-    $('dirAutoTagSelectedBtn').onclick = () => {
-      const indices = (proj.chapters || []).filter(c => c.selected).map(c => c.index);
-      startTaggingRun(indices);
-    };
-
-    _renderTagJobPanel(state.tagJob);
-    refreshEstimates();
-
-    const promptBox = $('dirPromptBox');
-    const jsonBox = $('dirJsonBox');
-    const syncPrompt = () => {
-      promptDraft = promptBox.value;
-      autoResizeTextarea(promptBox, { minHeight: 96, maxHeight: 340 });
-      updatePromptStats();
-    };
-    const syncJson = () => {
-      jsonDraft = jsonBox.value;
-      autoResizeTextarea(jsonBox, { minHeight: 112, maxHeight: 340 });
-    };
-    promptBox.oninput = syncPrompt;
-    jsonBox.oninput = syncJson;
-    requestAnimationFrame(() => { syncPrompt(); syncJson(); });
-
-    $('dirChapterSelect').onchange = (e) => {
-      selectedChapterIdx = parseInt(e.target.value, 10) || 0;
-      refreshEstimates();
-    };
-
-    $('dirGenPromptBtn').onclick = async () => {
-      const ch = chapters[selectedChapterIdx];
-      if (!ch) return;
-      try {
-        const detail = await api(`/api/projects/${encodeURIComponent(projectId)}/chapters/${selectedChapterIdx}`);
-        const mode = $('dirPromptModeSelect')?.value || 'tag_only';
-        const res = await api('/api/director/prompt', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            book_title: projectId,
-            chapter_title: ch.title || `Chapter ${selectedChapterIdx + 1}`,
-            chapter_text: detail?.text || '',
-            mode,
-          }),
-        });
-        promptBox.value = res.prompt || '';
-        syncPrompt();
-        showToast(mode === 'tag_only' ? 'Compact Tag-Only prompt ready!' : 'Full JSON prompt ready!');
-      } catch (e) {
-        showToast(`Prompt error: ${e.message}`, 'error');
-      }
-    };
-
-    $('dirCopyPromptBtn').onclick = async () => {
-      const text = promptBox.value;
-      if (!text) return;
-      await navigator.clipboard.writeText(text);
-      showToast('Prompt copied to clipboard!');
-    };
-
-    $('dirImportBtn').onclick = async () => {
-      const ch = chapters[selectedChapterIdx];
-      const raw = jsonBox.value.trim();
+    const runImport = async (rawText) => {
+      const raw = (rawText || '').trim();
       if (!raw) {
         showToast('Paste the LLM JSON response first.', 'warning');
         return;
       }
+      const b = (extBatchesData.batches || [])[extBatchIdx];
+      const fallbackIdx = b?.chapter_indices?.length === 1 ? b.chapter_indices[0] : selectedChapterIdx;
+      const rep = $('extImportReport');
       try {
-        const res = await api('/api/director/import', {
+        const res = await api('/api/director/external/import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             book_title: projectId,
-            chapter_title: ch?.title || `Chapter ${selectedChapterIdx + 1}`,
-            chapter_idx: selectedChapterIdx,
             raw_llm_output: raw,
-            merge_same_speaker: true,
+            fallback_chapter_idx: fallbackIdx,
           }),
         });
-        casting.characters = res.characters || {};
-        casting.passport = res.passport || casting.passport;
+        casting.characters = res.characters || casting.characters;
         casting.available_voices = res.available_voices || casting.available_voices;
         casting.presets_meta = res.presets_meta || casting.presets_meta;
         localVoiceMap = { ...(res.voice_map || {}) };
         localExcluded = Array.from(new Set(res.excluded_voices || []));
         setDirty(false);
+
+        const count = (res.imported || []).length;
+        const nc = (res.new_characters || []).length;
+        const truncNote = res.truncated ? ' · ⚠ truncated tail skipped (kept in queue)' : '';
+        const summary = `Saved ${count} chapter(s) · ${res.total_dialogues} dialogues${nc ? ` · +${nc} new char(s)` : ''}${truncNote}`;
+        if (rep) {
+          rep.classList.remove('hidden');
+          rep.textContent = summary;
+        }
+        jsonBox.value = '';
+        syncJson();
         await selectProject(projectId);
-        showToast(`Script imported & auto-cast updated (${res.segments} segments)!`);
+        await loadBatches();
+        showToast(summary);
       } catch (e) {
+        if (rep) {
+          rep.classList.remove('hidden');
+          rep.textContent = `Import error: ${e.message}`;
+        }
         showToast(`Import error: ${e.message}`, 'error');
       }
     };
+
+    $('dirImportBtn').onclick = () => runImport(jsonBox.value);
+    $('extPasteImportBtn').onclick = async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        jsonBox.value = text;
+        syncJson();
+        await runImport(text);
+      } catch (e) {
+        showToast('Clipboard blocked by browser — paste into the box below and click Import.', 'warning');
+      }
+    };
+
+    const dz = $('extDropzone');
+    const fi = $('extFileInput');
+    const readFile = async (f) => {
+      if (!f) return;
+      const txt = await f.text();
+      jsonBox.value = txt;
+      syncJson();
+      showToast(`Loaded ${f.name} — click Import`);
+    };
+    dz.onclick = () => fi.click();
+    fi.onchange = () => readFile(fi.files[0]);
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('dragover'); };
+    dz.ondragleave = () => dz.classList.remove('dragover');
+    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('dragover'); readFile(e.dataTransfer.files[0]); };
+
+    loadBatches();
   };
 
   const renderQaBox = () => {

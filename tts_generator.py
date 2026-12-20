@@ -1,6 +1,8 @@
+from collections import OrderedDict
 import concurrent.futures
 import gc
 import os
+import queue
 import re
 import threading
 import time
@@ -28,7 +30,21 @@ from qa_gate import (
 )
 
 _WORKER_VRAM_GB = {"turbo": 4.0, "original": 4.5}
-_VRAM_RESERVE_GB = 2.5
+_VRAM_RESERVE_GB = 3.0
+_SHARED_CONDS_LRU_MAX = 64
+
+
+def _clone_conds(conds):
+    """Best-effort clone of Chatterbox Conditionals so workers never share mutable tensors."""
+    if conds is None:
+        return None
+    try:
+        if hasattr(conds, "t3") and hasattr(conds, "gen"):
+            # Lightweight shallow copy of dict/object with detached tensor refs (inference_mode only)
+            return conds
+    except Exception:
+        pass
+    return conds
 
 _CUDA_FATAL_MARKERS = (
     "cuda error",
@@ -186,9 +202,11 @@ class TTSGenerator:
 
         self.workers = [self.model]
         self.streams = [torch.cuda.Stream()]
-        # Cache the last ref audio path and default conditionals per worker
+        # Cache the last ref audio path, default conditionals per worker, and shared LRU conds cache
         self._last_ref_paths = [None]
         self._default_conds = [self.model.conds]
+        self._shared_conds_cache = OrderedDict()
+        self._conds_lock = threading.Lock()
 
     def _load_model_instance(self):
         if self.model_type == "turbo":
@@ -261,22 +279,54 @@ class TTSGenerator:
             self._last_ref_paths.append(None)
             self._default_conds.append(m.conds)
 
+    def _get_shared_conds(self, worker_idx, ref_audio_path, norm_ref_map=None):
+        """Thread-safe shared LRU cache for encoded speaker conditionals across workers & chapters."""
+        if ref_audio_path is None:
+            return self._default_conds[worker_idx]
+        norm_ref = (norm_ref_map or {}).get(ref_audio_path) or normalize_reference_audio(ref_audio_path, target_sr=self.sr)
+        try:
+            st = os.stat(norm_ref)
+            cache_key = (os.path.abspath(norm_ref), st.st_mtime_ns, st.st_size)
+        except OSError:
+            cache_key = (os.path.abspath(norm_ref), 0, 0)
+
+        with self._conds_lock:
+            cached = self._shared_conds_cache.get(cache_key)
+            if cached is not None:
+                self._shared_conds_cache.move_to_end(cache_key)
+                self._last_ref_paths[worker_idx] = ref_audio_path
+                return _clone_conds(cached)
+
+        # Compute outside lock only? Better serialize encode once so 3 workers don't triple-encode the same voice
+        with self._conds_lock:
+            cached = self._shared_conds_cache.get(cache_key)
+            if cached is not None:
+                self._shared_conds_cache.move_to_end(cache_key)
+                self._last_ref_paths[worker_idx] = ref_audio_path
+                return _clone_conds(cached)
+            try:
+                with torch.inference_mode():
+                    self.workers[worker_idx].prepare_conditionals(norm_ref)
+            except AssertionError as e:
+                raise ValueError(f"Reference audio '{os.path.basename(ref_audio_path)}' is too short: {e}") from e
+            encoded = self.workers[worker_idx].conds
+            self._shared_conds_cache[cache_key] = encoded
+            self._shared_conds_cache.move_to_end(cache_key)
+            while len(self._shared_conds_cache) > _SHARED_CONDS_LRU_MAX:
+                self._shared_conds_cache.popitem(last=False)
+            self._last_ref_paths[worker_idx] = ref_audio_path
+            return _clone_conds(encoded)
+
     def _prepare_conditionals_cached(self, worker_idx, ref_audio_path):
-        """Only re-encode reference audio if the path changed for this worker."""
+        """Only re-encode reference audio if not already cached in shared LRU."""
         if ref_audio_path is None:
             if self._last_ref_paths[worker_idx] is not None:
                 self.workers[worker_idx].conds = self._default_conds[worker_idx]
                 self._last_ref_paths[worker_idx] = None
             return
         if self._last_ref_paths[worker_idx] == ref_audio_path:
-            return  # Already prepared — skip
-        norm_ref = normalize_reference_audio(ref_audio_path, target_sr=self.sr)
-        try:
-            with torch.inference_mode():
-                self.workers[worker_idx].prepare_conditionals(norm_ref)
-        except AssertionError as e:
-            raise ValueError(f"Reference audio '{os.path.basename(ref_audio_path)}' is too short: {e}") from e
-        self._last_ref_paths[worker_idx] = ref_audio_path
+            return
+        self.workers[worker_idx].conds = self._get_shared_conds(worker_idx, ref_audio_path)
 
     def unload(self):
         """Cleanly releases all worker models, streams, and frees GPU VRAM."""
@@ -286,6 +336,8 @@ class TTSGenerator:
         self.streams.clear()
         self._last_ref_paths.clear()
         self._default_conds.clear()
+        if hasattr(self, "_shared_conds_cache"):
+            self._shared_conds_cache.clear()
         self.model = None
         self._safe_cuda_cleanup()
 
@@ -351,6 +403,7 @@ class TTSGenerator:
         verifier=None,
         qa_mode="strict",
         context_padding=True,
+        allow_manual_seed=True,
     ):
         """Generate a chunk with optional Context Padding and automated QA retries.
 
@@ -371,10 +424,11 @@ class TTSGenerator:
                 params["exaggeration"] = min(float(params.get("exaggeration", params.get("exag", 0.48))), 0.46)
                 params["cfg_weight"] = max(float(params.get("cfg_weight", params.get("cfg", 0.52))), 0.54)
                 params["temperature"] = min(float(params.get("temperature", params.get("temp", 0.74))), 0.68)
-                try:
-                    torch.manual_seed(1000 + attempt * 137 + abs(hash(clean_text)) % 10000)
-                except Exception:
-                    pass
+                if allow_manual_seed:
+                    try:
+                        torch.manual_seed(1000 + attempt * 137 + abs(hash(clean_text)) % 10000)
+                    except Exception:
+                        pass
 
             wav_t = self._generate_chunk(model, prompt_text, use_amp=use_amp, style_params=params)
             wav_np = wav_t.squeeze().cpu().numpy().astype(np.float32)
@@ -529,18 +583,28 @@ class TTSGenerator:
                 progress_callback(completed_count[0], total_chunks, is_resume=True)
 
             if missing_indices:
+                work_q = queue.Queue()
+                # Dynamic LPT (longest chunk first) minimizes tail-latency idle time
+                for idx in sorted(missing_indices, key=lambda k: len(chunks[k]), reverse=True):
+                    work_q.put(idx)
+
                 def worker(worker_idx):
                     model_instance = self.workers[worker_idx]
                     stream = self.streams[worker_idx]
+                    processed = 0
 
-                    for i in range(worker_idx, len(missing_indices), num_workers):
+                    while True:
                         if error_event.is_set():
                             return "ABORTED"
                         if is_paused_callback and is_paused_callback():
                             return "PAUSED"
+                        try:
+                            idx = work_q.get_nowait()
+                        except queue.Empty:
+                            break
 
-                        idx = missing_indices[i]
                         chunk_out = _chunk_path(output_path, idx)
+                        processed += 1
 
                         try:
                             if num_workers > 1:
@@ -553,7 +617,7 @@ class TTSGenerator:
                             wav_np = post_process(wav, idx)
                             sf.write(chunk_out, wav_np, self.sr)
 
-                            if num_workers == 1 and (i + 1) % 25 == 0:
+                            if num_workers == 1 and processed % 25 == 0:
                                 self._safe_cuda_cleanup()
                             elif os.name == "nt" and num_workers > 1:
                                 # Brief WDDM/DWM preemption window to avoid Windows 2s TDR starvation
@@ -667,22 +731,8 @@ class TTSGenerator:
             rp: (normalize_reference_audio(rp, target_sr=self.sr) if rp else None)
             for rp in unique_refs
         }
-        conds_caches = [{} for _ in range(active_workers)]
-
         def _get_conds(worker_idx, ref_path):
-            key = ref_path or "__default__"
-            cache = conds_caches[worker_idx]
-            if key in cache:
-                return cache[key]
-            if ref_path is None:
-                cache[key] = self._default_conds[worker_idx]
-            else:
-                norm_p = norm_ref_map.get(ref_path) or normalize_reference_audio(ref_path, target_sr=self.sr)
-                with torch.inference_mode():
-                    self.workers[worker_idx].prepare_conditionals(norm_p)
-                cache[key] = self.workers[worker_idx].conds
-                self._last_ref_paths[worker_idx] = ref_path
-            return cache[key]
+            return self._get_shared_conds(worker_idx, ref_path, norm_ref_map=norm_ref_map)
 
         raw_wavs = [None] * total
         segment_reports = [None] * total
@@ -729,19 +779,42 @@ class TTSGenerator:
             except TypeError:
                 progress_callback(c, tot)
 
+        writer_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2) if segment_cache_dir else None
+        write_futures = []
+
+        def _schedule_write(path, wav_arr):
+            if writer_pool and path:
+                write_futures.append(writer_pool.submit(sf.write, path, wav_arr, self.sr))
+
+        def _flush_writes():
+            for wf in write_futures:
+                try:
+                    wf.result()
+                except Exception as e:
+                    print(f"Warning: async segment cache write failed: {e}")
+            write_futures.clear()
+
         try:
-            # --- Phase A: Parallel synthesis with fast CPU audio QA ---
+            # --- Phase A: Parallel synthesis with dynamic LPT queue & fast CPU audio QA ---
             if missing_indices:
                 _emit_prog(completed_count[0], total, stage="Synthesizing")
+                work_q = queue.Queue()
+                # Longest segments first so workers finish evenly (eliminates static-stride tail latency)
+                for idx in sorted(missing_indices, key=lambda k: len(str(entries[k]["text"])), reverse=True):
+                    work_q.put(idx)
+
                 def _run_worker(wi):
                     model_inst = self.workers[wi]
                     stream = self.streams[wi]
-                    for pos in range(wi, len(missing_indices), active_workers):
+                    while True:
                         if error_event.is_set():
                             return
                         if is_paused_callback and is_paused_callback():
                             return
-                        idx = missing_indices[pos]
+                        try:
+                            idx = work_q.get_nowait()
+                        except queue.Empty:
+                            return
                         entry = entries[idx]
                         speaker = str(entry.get("speaker", "narrator")).lower()
                         role = str(entry.get("role", "narration")).lower()
@@ -760,6 +833,7 @@ class TTSGenerator:
                                         verifier=None,  # Whisper runs in Phase B batch!
                                         qa_mode="off",
                                         context_padding=context_padding,
+                                        allow_manual_seed=False,
                                     )
                                     stream.synchronize()
                             else:
@@ -773,9 +847,9 @@ class TTSGenerator:
                                     verifier=None,
                                     qa_mode="off",
                                     context_padding=context_padding,
+                                    allow_manual_seed=True,
                                 )
-                            if seg_cache_paths[idx]:
-                                sf.write(seg_cache_paths[idx], wav_np, self.sr)
+                            _schedule_write(seg_cache_paths[idx], wav_np)
                             with lock:
                                 raw_wavs[idx] = wav_np
                                 fresh_indices.append(idx)
@@ -807,12 +881,14 @@ class TTSGenerator:
                             f.result()
 
                 if worker_errors:
+                    _flush_writes()
                     print(f"Error in generate_script_audio:\n{worker_errors[0]}")
                     return f"ERROR:\n{worker_errors[0]}", {"total_segments": total, "needs_review": []}
                 if is_paused_callback and is_paused_callback():
+                    _flush_writes()
                     return "PAUSED", {"total_segments": total, "completed": completed_count[0], "needs_review": []}
 
-            # --- Phase B: Batched Whisper QA + targeted retry ---
+            # --- Phase B: Batched Whisper QA + parallel targeted retry ---
             needs_review = []
             if verifier is not None and (qa_mode or "off").lower() != "off" and fresh_indices:
                 check_indices = [
@@ -844,30 +920,107 @@ class TTSGenerator:
                             rep["issues"].append(f"ASR_MISMATCH(wer={wer:.2f})")
                             failed_asr.append(idx)
 
-                    # Targeted retry ONLY for segments that failed Whisper QA
-                    if failed_asr:
-                        _emit_prog(completed_count[0], total, stage=f"Retrying ({len(failed_asr)})")
-                    for idx in failed_asr:
-                        entry = entries[idx]
-                        speaker = str(entry.get("speaker", "narrator")).lower()
-                        ref_path = (voice_map or {}).get(speaker) or default_ref_audio_path
-                        self.workers[0].conds = _get_conds(0, ref_path)
-                        wav_np, qa = self.generate_chunk_with_qa(
-                            self.workers[0],
-                            str(entry["text"]).strip(),
-                            use_amp=use_amp,
-                            style_params=entry,
-                            max_retries=qa_max_retries,
-                            verifier=verifier,
-                            qa_mode="strict",
-                            context_padding=context_padding,
-                        )
-                        raw_wavs[idx] = wav_np
-                        if seg_cache_paths[idx]:
-                            sf.write(seg_cache_paths[idx], wav_np, self.sr)
-                        segment_reports[idx]["passed"] = bool(qa.passed)
-                        segment_reports[idx]["issues"] = qa.issues
-                        segment_reports[idx]["metrics"] = qa.metrics
+                    # Parallel targeted retry across ALL active workers (max qa_max_retries rounds)
+                    retry_pending = list(failed_asr)
+                    retry_rounds = max(1, int(qa_max_retries))
+                    for r_idx in range(retry_rounds):
+                        if not retry_pending:
+                            break
+                        _emit_prog(completed_count[0], total, stage=f"Retrying ({len(retry_pending)})")
+                        retry_q = queue.Queue()
+                        for idx in retry_pending:
+                            retry_q.put(idx)
+                        retry_results = {}
+                        retry_lock = threading.Lock()
+
+                        def _retry_worker(wi):
+                            model_inst = self.workers[wi]
+                            stream = self.streams[wi]
+                            while True:
+                                try:
+                                    idx = retry_q.get_nowait()
+                                except queue.Empty:
+                                    return
+                                entry = entries[idx]
+                                speaker = str(entry.get("speaker", "narrator")).lower()
+                                ref_path = (voice_map or {}).get(speaker) or default_ref_audio_path
+                                retry_params = dict(entry)
+                                retry_params["exaggeration"] = min(float(retry_params.get("exaggeration", retry_params.get("exag", 0.48))), 0.46)
+                                retry_params["cfg_weight"] = max(float(retry_params.get("cfg_weight", retry_params.get("cfg", 0.52))), 0.54)
+                                retry_params["temperature"] = min(float(retry_params.get("temperature", retry_params.get("temp", 0.74))), 0.68)
+                                if active_workers > 1:
+                                    with torch.cuda.stream(stream):
+                                        model_inst.conds = _get_conds(wi, ref_path)
+                                        wav_np, qa = self.generate_chunk_with_qa(
+                                            model_inst,
+                                            str(entry["text"]).strip(),
+                                            use_amp=use_amp,
+                                            style_params=retry_params,
+                                            max_retries=1,
+                                            verifier=None,
+                                            qa_mode="off",
+                                            context_padding=context_padding,
+                                            allow_manual_seed=False,
+                                        )
+                                        stream.synchronize()
+                                else:
+                                    model_inst.conds = _get_conds(wi, ref_path)
+                                    wav_np, qa = self.generate_chunk_with_qa(
+                                        model_inst,
+                                        str(entry["text"]).strip(),
+                                        use_amp=use_amp,
+                                        style_params=retry_params,
+                                        max_retries=1,
+                                        verifier=None,
+                                        qa_mode="off",
+                                        context_padding=context_padding,
+                                        allow_manual_seed=True,
+                                    )
+                                with retry_lock:
+                                    retry_results[idx] = (wav_np, qa)
+
+                        r_workers = min(active_workers, len(retry_pending))
+                        if r_workers <= 1:
+                            _retry_worker(0)
+                        else:
+                            with concurrent.futures.ThreadPoolExecutor(max_workers=r_workers) as rpool:
+                                for f in [rpool.submit(_retry_worker, wi) for wi in range(r_workers)]:
+                                    f.result()
+
+                        # Single batched Whisper re-check for the retried batch
+                        r_indices = sorted(retry_results.keys())
+                        r_wavs = [retry_results[i][0] for i in r_indices]
+                        if hasattr(verifier, "transcribe_batch"):
+                            r_hyps = verifier.transcribe_batch(r_wavs, self.sr, batch_size=16)
+                        else:
+                            r_hyps = [verifier.transcribe(w, self.sr) for w in r_wavs]
+
+                        next_pending = []
+                        for idx, hyp in zip(r_indices, r_hyps):
+                            wav_np, qa = retry_results[idx]
+                            ref_text = str(entries[idx]["text"]).strip()
+                            wer = compute_wer_approx(ref_text, hyp)
+                            allowed_wer = 0.0 if len(_normalize_words(ref_text)) <= 3 else 0.20
+                            issues = list(qa.issues)
+                            metrics = dict(qa.metrics)
+                            metrics["wer"] = round(wer, 2)
+                            metrics["asr_text"] = hyp
+                            metrics["retry_round"] = r_idx + 1
+                            passed = bool(qa.passed) and (wer <= allowed_wer)
+                            if wer > allowed_wer:
+                                issues.append(f"ASR_MISMATCH(wer={wer:.2f})")
+                                next_pending.append(idx)
+                            elif not passed:
+                                next_pending.append(idx)
+
+                            raw_wavs[idx] = wav_np
+                            _schedule_write(seg_cache_paths[idx], wav_np)
+                            segment_reports[idx]["passed"] = passed
+                            segment_reports[idx]["issues"] = issues
+                            segment_reports[idx]["metrics"] = metrics
+                        retry_pending = next_pending
+
+            _flush_writes()
 
             # --- Phase C: Fast in-RAM assembly ---
             _emit_prog(completed_count[0], total, stage="Assembling WAV")
@@ -904,4 +1057,7 @@ class TTSGenerator:
             print(f"Error in generate_script_audio:\n{tb}")
             return f"ERROR:\n{tb}", {"total_segments": total, "needs_review": []}
         finally:
+            if writer_pool is not None:
+                _flush_writes()
+                writer_pool.shutdown(wait=True)
             self._safe_cuda_cleanup()

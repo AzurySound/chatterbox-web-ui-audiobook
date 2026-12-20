@@ -612,6 +612,45 @@ class TestStudioServiceUIContracts(unittest.TestCase):
         self.assertIn("[D001]", prompt)
         self.assertIn("[aliases: ben]", prompt)
 
+    def test_external_batch_prompt_compact_parser_and_salvage(self):
+        from llm_director import (
+            build_external_batch_prompt,
+            parse_external_batch_response,
+            split_chapters_into_batches,
+        )
+
+        chapters = [
+            {"index": 0, "title": "Cover", "text": "No dialogue here."},
+            {"index": 1, "title": "Ch 1", "text": "“One!” said Zorian. “Two!”"},
+            {"index": 2, "title": "Ch 2", "text": "“Three!” “Four!” “Five!”"},
+        ]
+        batches = split_chapters_into_batches(chapters, target_dialogues=3, skip_indices=set())
+        self.assertEqual(len(batches), 2)
+        self.assertEqual(batches[0]["chapter_indices"], [1])
+        self.assertEqual(batches[1]["chapter_indices"], [2])
+
+        chars = {"narrator": {"gender": "male", "note": ""}, "zorian": {"gender": "male", "note": ""}, "benisek": {"gender": "male", "note": ""}}
+        p_full = build_external_batch_prompt(chapters[1:], chars, follow_up=False)
+        p_follow = build_external_batch_prompt(chapters[1:], chars, follow_up=True)
+        self.assertLess(len(p_follow), len(p_full))
+        self.assertIn("=== CHAPTER 1:", p_follow)
+
+        # Ultra-compact format with truncation inside second chapter
+        truncated = (
+            '```json\n'
+            '{"new_characters": {"briam": {"gender": "male", "note": "drake"}}, '
+            '"chapters": ['
+            '{"c": 1, "a": {"1": ["zorian", "playful"], "2": ["benisek", "neutral"]}}, '
+            '{"c": 2, "a": {"1": ["zor'
+        )
+        res = parse_external_batch_response(truncated)
+        self.assertTrue(res["truncated"])
+        self.assertIn("briam", res["new_characters"])
+        self.assertEqual(len(res["chapters"]), 1)
+        self.assertEqual(res["chapters"][0]["chapter_idx"], 1)
+        self.assertEqual(res["chapters"][0]["attributions"][1], {"speaker": "zorian", "emotion": "playful"})
+        self.assertEqual(res["chapters"][0]["attributions"][2], {"speaker": "benisek", "emotion": "neutral"})
+
 
 if __name__ == "__main__":
     unittest.main()
