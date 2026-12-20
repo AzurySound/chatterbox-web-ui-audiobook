@@ -31,3 +31,8 @@ Thumbs.db
 # Exclude Telegram Bot completely
 telegram_bot/
 start_telegram_bot.bat
+
+# Local scratch, logs, and system tweaks
+scratch/
+logs/
+fix_tdr_registry.reg

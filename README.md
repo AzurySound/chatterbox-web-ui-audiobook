@@ -1,114 +1,193 @@
 # Chatterbox Audiobook Studio
 
-Chatterbox Audiobook Studio is a powerful, local TTS (Text-To-Speech) pipeline designed to convert EPUB files into high-quality, fully compiled M4B audiobooks. 
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
+[![Ollama](https://img.shields.io/badge/LLM_director-Ollama-000000.svg)](https://ollama.com/)
+[![CUDA](https://img.shields.io/badge/GPU-CUDA_BF16%2FFP16-76b900.svg)](https://developer.nvidia.com/cuda-zone)
 
-It leverages advanced zero-shot voice cloning AI (based on the ResembleAI Chatterbox architecture) to generate natural, human-like speech. It is built from the ground up for high-performance offline generation, featuring multi-worker GPU parallelization, persistent project states, and a modular Gradio Web UI.
+**Chatterbox Audiobook Studio** is a local, offline-first **Full-Cast Multi-Voice AI Audiobook** studio that turns EPUB books into studio-mastered M4B audiobooks.
 
----
-
-## ✨ Features
-
-- **📖 Native EPUB Parsing:** Upload an EPUB file and the studio automatically parses it into logical chapters, preserving metadata and structure.
-- **⚡ Persistent Disk Caching:** Parsed EPUB structures and metadata are cached to disk as JSON. Subsequent project loads and list refreshes are near-instantaneous, avoiding costly BeautifulSoup parsing.
-- **🎙️ Zero-Shot Voice Cloning:** Clone any voice using a short 5–15 second reference audio file (WAV). Supports saving reusable voice presets.
-- **❄️ Lazy-Loaded Engine:** The heavy TTS model only loads into VRAM when you first generate audio or test a voice, keeping the app lightweight during text editing and project management.
-- **🎛️ Tabbed UI Design:** A sleek tab-based workspace separating **📁 Studio & Projects** from **🎙️ Voice Setup & Library** to maximize viewport space.
-- **🔊 Chapter Audio Player:** An in-browser audio player lets you listen to generated chapter `.wav` files directly in the Web UI before compiling the final audiobook.
-- **📜 Scrolling Status Log:** A real-time, scrolling console log formatted from bottom-to-top so the absolute latest generation milestones are always visible at the top.
-- **⚙️ Project Operations**: Rename or delete projects cleanly from the interface with built-in confirmation prompts.
-- **⏸️ Resumable Parallel GPU Generation:** Generation checkpoints at the chunk level. Multi-worker threads handle disk-based parallel inference safely.
-- **📚 Pronunciation Dictionary:** Global find-and-replace dictionary to ensure complex names, acronyms, or fantasy terms are pronounced correctly.
-- **📦 M4B Compilation:** Automatically compiles audio chunks using FFmpeg into an optimized `.m4b` file with embedded chapter markers and metadata.
+Built on top of **ResembleAI Chatterbox** (`Original 500M` and `Turbo 350M`), it pairs an **isolated multi-worker CUDA TTS engine** with a **100% lossless Tag-Only LLM Director** (local Ollama or external LLMs), **automated Whisper QA verification**, **acoustic voice profiling**, and a modern **FastAPI + Vanilla JS SPA** web interface.
 
 ---
 
-## 🛠️ Architecture Overview
+## Screenshots
 
-The codebase is split into dedicated, decoupled modules:
-
-- **`web_ui.py`**: The Gradio frontend handling layout and UI event bindings.
-- **`app_state.py`**: A singleton state manager housing active configurations, the in-memory cache, and the lazy-loading TTS wrapper.
-- **`project_controller.py`**: The core business logic controller bridging UI events to file modifications and the generation pipeline.
-- **`epub_cache_manager.py`**: Manages the JSON disk caches for parsed books to bypass BeautifulSoup rendering.
-- **`tts_generator.py`**: Handles text chunking, tokenization, GPU allocation, and parallelized worker threads.
-- **`m4b_builder.py`**: Stitches audio chunks into M4Bs. Safely routes FFmpeg output to log files to prevent subprocess pipe deadlocks.
-- **`progress_manager.py`**: Handles saving and loading dictionary, voice, and pacing settings per project directory.
-- **`epub_parser.py`**: Underlying parser utilizing `BeautifulSoup` and `ebooklib`.
+| Main Workspace & Chapter Queue | Director & Casting — Script Director |
+| :---: | :---: |
+| ![Main Workspace](docs/screenshots/01_studio_workspace.png) | ![Script Director](docs/screenshots/02_director_script.png) |
+| **Director & Casting — Casting Passport** | **Voice Studio & Library** |
+| ![Casting Passport](docs/screenshots/03_director_casting.png) | ![Voice Studio](docs/screenshots/04_voice_studio.png) |
 
 ---
 
-## 🚀 Getting Started
+## Key Features
+
+- **Full-Cast Multi-Voice Audiobooks:** Assign distinct voices, emotions, and DSP roles (`title`, `narration`, `dialogue`, `internal_thought`, `system`) per character with automatic book-wide Casting Passports.
+- **100% Lossless Tag-Only LLM Attribution:**
+  - Works with local **Ollama** models (`qwen2.5:14b`, `gemma4:26b`, `gemma4:e4b`, auto-discovered from server/disk) using **strict JSON Schema**, flexible fallback parsing, automatic **coverage retry**, and **vocative guardrails** (`"Zorian! Over here!"` is never misattributed to Zorian).
+  - Benchmarked **~98% real accuracy** on *Mother of Learning* Chapter 2 with `qwen2.5:14b` (~2 min for 201 dialogue lines, `100%` coverage).
+  - Live **window-by-window progress bar**, **pre-run time estimate**, **Elapsed / ETA**, calibrated speed (`scratch/llm_speed_stats.json`), soft **Stop**, and automatic VRAM protection (blocks during TTS generation, unloads idle TTS before Ollama runs).
+  - Also supports external LLMs (Gemini / ChatGPT / Claude) with compact **Tag-Only** export/import so web chats never truncate mid-chapter.
+- **Two-Phase Parallel GPU Synthesis & Whisper QA:**
+  - Isolated GPU worker subprocess (`tts_worker.py`) with automatic **CUDA crash/OOM recovery** and lazy VRAM auto-unload.
+  - Hash-keyed per-segment disk caching (`seg_XXXX_<hash8>.wav`): editing a single character's voice or speaker tag re-synthesizes only the changed lines.
+  - Batched **Whisper QA Gate** (`off` / `fast` / `strict`), **Context Padding** for short lines (`"Advice?"`), clipping/CPS checks, targeted retries, and clickable `⚠ N QA` badges in the chapter list.
+  - Clean studio post-processing: RMS-normalized reference voices (`-23.0 dBFS`), edge click/breath trimming (`smart_trim_edges`), smooth fades (`14 ms`), contextual pacing pauses, pure silence between lines, and optional **-16.4 LUFS** M4B mastering (`44.1 kHz / 128k AAC`).
+- **Voice Studio & Smart Multi-Factor Casting:**
+  - Acoustic **F0 pitch / RMS / duration profiler** (`voice_library_tools.py`), auto-run on upload.
+  - **FFmpeg `rubberband` age-variant generator** (`presets/derived/`): create natural `child_girl`, `teen_girl`, `elder_female`, `child_boy`, or `elder_male` reference variants without modifying original clips.
+  - Weighted casting scorer matching characters by **gender, language, age group, F0 range, style tags, and book description (`note`)** — preventing mismatches like assigning a gritty adult voice to a young child.
+  - Per-book voice exclusions (chips in `Director`), cached voice previews (`Play` / `↻`), and inline `M/F`, `EN/RU`, `Age`, and `Tags` editing.
+- **Modern Web UI (FastAPI + SSE):** Real-time Server-Sent Events progress telemetry, chapter audio player, pronunciation dictionary, pacing controls, opening credits prelude, and one-click chapter audio/cache reset.
+
+---
+
+## Architecture
+
+### 1. System Overview
+
+```mermaid
+flowchart LR
+    UI["Web UI SPA<br/>(index.html, app.js,<br/>director.js, voice_studio.js)"] <-->|"REST + SSE (/api/events)"| API["FastAPI Server<br/>(api_server.py)"]
+    API --> SVC["Studio Service & JobManager<br/>(studio_service.py)"]
+    API --> LLM["LLM Director & TaggingManager<br/>(llm_director.py)"]
+    API --> VL["Voice Library Tools<br/>(voice_library_tools.py)"]
+    API --> SD["Smart Casting Engine<br/>(script_director.py)"]
+
+    LLM <-->|"Strict JSON Schema"| OLLAMA["Local Ollama<br/>(qwen2.5:14b / gemma4:26b)"]
+    SVC -->|"IPC Queue"| WORKER["Isolated GPU Worker<br/>(tts_worker.py)"]
+    WORKER --> TTS["Chatterbox TTS<br/>(tts_generator.py + qa_gate.py)"]
+    SVC --> M4B["M4B Builder<br/>(m4b_builder.py + FFmpeg)"]
+
+    SVC --- DISK[("projects/ & presets/<br/>(scripts, cache, qa_reports, .m4b)")]
+```
+
+### 2. Tag-Only LLM Attribution Pipeline
+
+```mermaid
+flowchart TD
+    RAW["Raw Chapter Text"] --> NORM["EPUB Quote Normalizer<br/>(fixes mismatched curly quotes)"]
+    NORM --> SEG["Lossless Segmenter<br/>(100% prose preserved, IDs D001..DN)"]
+    SEG --> WIN["Scene-Aware Windows<br/>(~28 dialogues/window, --- breaks)"]
+    WIN --> CALL["Ollama (/api/chat)<br/>Strict JSON Schema · think: false · num_ctx: 4096"]
+    CALL --> PARSE["Flexible Attribution Parser<br/>(handles int/'Dxxx' IDs, list/dict)"]
+    PARSE --> GATE{"Coverage >= 75%?"}
+    GATE -- "No" --> RETRY["1x Retry for Missing IDs"]
+    RETRY --> GUARD
+    GATE -- "Yes" --> GUARD["Vocative Guardrail & Alias Map<br/>(reads aliases from characters.json)"]
+    GUARD --> SAVE["scripts/<hash>.json<br/>tagged_by + coverage_pct"]
+    SAVE --> CAST["Auto-Cast + Casting Passport"]
+```
+
+### 3. Two-Phase Full-Cast Synthesis & QA Pipeline
+
+```mermaid
+flowchart LR
+    SC["Validated Script<br/>(scripts/*.json)"] --> CACHE{"Segment Hash Cache<br/>seg_XXXX_<hash8>.wav"}
+    CACHE -- "Hit" --> PHB
+    CACHE -- "Miss" --> PHA["Phase A: Parallel GPU Workers<br/>(CUDA streams + cached conds<br/>+ Context Padding)"]
+    PHA --> TRIM["smart_trim_edges +<br/>clipping / CPS checks"]
+    TRIM --> PHB["Phase B: Batched Whisper QA<br/>(off / fast / strict)"]
+    PHB -- "Fail (up to 2 retries)" --> PHA
+    PHB -- "Pass / Flag NEEDS_REVIEW" --> PHC["Phase C: In-RAM Assembly<br/>RMS -21 dB · Role FX · 14 ms fade<br/>Pure silence pauses"]
+    PHC --> WAV["chapter_XXXX.wav + qa_reports/*.json"]
+    WAV --> M4B["FFmpeg M4B Mastering<br/>(-16.4 LUFS · 44.1 kHz · 128k AAC)"]
+```
+
+### 4. Voice Studio & Smart Multi-Factor Casting
+
+```mermaid
+flowchart TD
+    IN["Uploaded Clip /<br/>Harvested Clip"] --> PROF["Acoustic Profiler<br/>(F0 Hz · Duration · RMS dBFS)"]
+    PROF --> META["presets/presets_meta.json<br/>(gender, lang, age, tags, f0_hz)"]
+    IN --> DER["FFmpeg rubberband<br/>Age Variant Generator<br/>(presets/derived/*.wav)"]
+    DER --> PROF
+
+    CHAR["Character Bible<br/>(characters.json: note, age, tags)"] --> INF["infer_character_traits()"]
+    META --> SCORE["Weighted Casting Scorer<br/>+30 age match · -45/-80 child mismatch<br/>+10/tag · +10 F0 fit · -8×usage"]
+    INF --> SCORE
+    SCORE --> MAP["voice_map.json<br/>(preserves manual picks & exclusions)"]
+```
+
+---
+
+## Project Structure
+
+| Module | Responsibility |
+| --- | --- |
+| `api_server.py` | FastAPI REST & SSE server (`/api/projects`, `/api/director/*`, `/api/casting/*`, `/api/voices/*`, `/api/events`). |
+| `studio_service.py` | Project lifecycle, chapter/QA caches, voice test cache, GPU telemetry, and `JobManager` (audio & M4B jobs). |
+| `tts_worker.py` | Isolated GPU subprocess host with IPC, lazy model loading, and clean VRAM teardown. |
+| `tts_generator.py` | Chunking, multi-worker CUDA synthesis, hash-keyed segment caching, two-phase QA orchestration. |
+| `qa_gate.py` | Clipping & CPS checks, Context Padding for short lines, `WhisperVerifier` batched ASR. |
+| `audio_postprocess.py` | Reference RMS normalization, `smart_trim_edges`, fades, contextual pauses, DSP `role_fx`, `STUDIO_MASTERING_AF`. |
+| `llm_director.py` | Lossless segmenter, EPUB quote normalizer, Ollama schema caller, vocative guardrails, `TaggingManager`, ETA estimator. |
+| `script_director.py` | External prompt builder, script validator, Casting Passport, and multi-factor `score_voice_for_character` casting. |
+| `voice_library_tools.py` | Autocorrelation F0 pitch profiler and FFmpeg `rubberband` age-variant preset generator. |
+| `batch_voice_harvester.py` | Clean silence-snapped reference voice harvester for local audiobooks (`.m4b` / `.wav`). |
+| `m4b_builder.py` | FFmpeg M4B compiler with chapter markers, metadata, and optional `-16.4 LUFS` mastering. |
+| `progress_manager.py` | Per-project JSON persistence (`studio_settings.json`, `voice_map.json`, `characters.json`, `scripts/`, `qa_reports/`). |
+| `static/app.js` | Main SPA workspace, library sidebar, chapter list, audio player, SSE client, and dock telemetry. |
+| `static/director.js` | Director & Casting drawer (`Casting Passport`, `Script Director`, `QA Inspector`, live tagging ETA). |
+| `static/voice_studio.js` | Voice Studio drawer (sticky preview, search, inline metadata, `Profile F0`, `Create Age Variant`). |
+
+---
+
+## Getting Started
 
 ### Prerequisites
-- **Python 3.10+** (Python 3.10 or 3.11 recommended)
-- **CUDA-capable GPU** (Tested on RTX series / 16GB VRAM recommended for multi-worker parallelization)
-- **[FFmpeg](https://ffmpeg.org/)** installed and added to your system `PATH` (essential for stitching audio and encoding `.m4b` files).
+- **Python 3.10+** (Windows tested with Python 3.10–3.13)
+- **NVIDIA CUDA GPU** (16–24 GB VRAM recommended for parallel workers & local LLMs)
+- **[FFmpeg](https://ffmpeg.org/)** in `PATH` (with `rubberband` filter recommended for age variants)
+- *(Optional)* **[Ollama](https://ollama.com/)** for local LLM speaker attribution (recommended: `ollama pull qwen2.5:14b`)
 
----
+### Installation
 
-### 📦 Installation & Setup (First Launch)
+```bash
+git clone https://github.com/YoloAsh/chatterbox-web-ui-audiobook.git
+cd chatterbox-web-ui-audiobook
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/YoloAsh/chatterbox-web-ui-audiobook.git
-   cd chatterbox-web-ui-audiobook
-   ```
+python -m venv venv_cuda
+.\venv_cuda\Scripts\activate.bat
 
-2. **Create a virtual environment:**
-   Create a virtual environment named `venv_cuda` (matching the startup script):
-   ```cmd
-   python -m venv venv_cuda
-   ```
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+pip install -r requirements.txt
+```
 
-3. **Activate the virtual environment:**
-   ```cmd
-   call .\venv_cuda\Scripts\activate.bat
-   ```
+### Launching the Web Studio
 
-4. **Install PyTorch with CUDA support:**
-   Install PyTorch matching your CUDA version (e.g. CUDA 12.1):
-   ```cmd
-   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
-   ```
-
-5. **Install dependencies:**
-   ```cmd
-   pip install -r requirements.txt
-   ```
-
----
-
-### 🏃 Launching the Studio
-
-Once installation is complete, launch the application anytime by running the batch script:
 ```cmd
 start_web_ui.bat
 ```
-*(Or manually activate the environment and run `python web_ui.py`)*
-
-1. Open your browser and navigate to `http://127.0.0.1:7860`.
-2. **Create a project:** Upload an EPUB file under the **📁 Studio & Projects** tab.
-3. **Configure voice:** Go to the **🎙️ Voice Setup & Library** tab to upload a 5–15s reference `.wav` file or select a saved preset.
-4. **Generate:** Adjust your pacing and generation mode, click **Generate Selected Chapters**, and monitor real-time progress!
-
+Open **`http://127.0.0.1:7860`** in your browser.
 
 ---
 
-## 🧠 Memory & Performance
+## CLI Utilities
 
-### Generation Modes
-When triggering a generation, you can select between three performance profiles:
-1. **🐢 Standard**: Runs at **FP32** precision. Generates audio chunk-by-chunk and writes temporary files to disk. Highly stable and fully resumable if paused or interrupted.
-2. **🚀 Turbo (Resumable)**: Runs at **FP16** precision for much faster inference times. Writes temporary chunks to disk, making it fully resumable at any point. Recommended for most books.
-3. **⚡ Turbo (In-Memory)**: Runs at **FP16** precision and synthesizes all chunks in system RAM before writing the final chapter file. Fastest inference speed (avoids all disk write overhead), but is not resumable if synthesis is interrupted.
-
-### Hardware Tuning
-- On an RTX 5090 (16GB), **4 parallel workers** is the recommended sweet spot for maximum throughput without risking CUDA Out-Of-Memory (OOM) errors.
-- Setting parallel workers > 1 enables parallel disk-based generation for all modes (always resumable).
-- Setting parallel workers = 1 enables in-memory processing in Turbo mode.
-- The application utilizes a lazy-loading singleton TTS generator, loading the model into GPU memory only when synthesis starts.
+| Command | Description |
+| --- | --- |
+| `.\venv_cuda\Scripts\python.exe tag_book_llm.py --project "<Book>" --chapter 2 --model qwen2.5:14b` | Tag a single chapter using a local Ollama model (use `--all` for the whole book). |
+| `.\venv_cuda\Scripts\python.exe run_book_v2.py --project "<Book>" --chapter 1 --workers 4 --qa-mode fast` | Run Full-Cast synthesis and optional M4B build (`--build-m4b`) from CLI. |
+| `.\venv_cuda\Scripts\python.exe batch_voice_harvester.py` | Harvest clean voice reference clips from a local audiobook. |
 
 ---
 
-## 📝 License
-This project relies on the Chatterbox TTS library and diffusers. Ensure you comply with the respective model licenses for generated audio.
+## Verification & Tests
+
+```powershell
+# Frontend JS syntax checks
+node --check static/app.js
+node --check static/director.js
+node --check static/voice_studio.js
+
+# Backend unit & contract tests (37 tests)
+.\venv_cuda\Scripts\python.exe -m unittest tests/test_studio_v2_pipeline.py tests/test_cuda_resilience.py
+```
+
+---
+
+## License
+
+This project builds on ResembleAI Chatterbox TTS, Diffusers, FastAPI, and Faster-Whisper/Transformers. Ensure you comply with the respective licenses and voice-cloning rights for any audio you generate.

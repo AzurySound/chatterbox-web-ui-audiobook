@@ -1,0 +1,281 @@
+{
+  "andronova.mp3": {
+    "gender": "female",
+    "lang": "ru",
+    "age": "adult",
+    "tags": [
+      "warm",
+      "calm"
+    ],
+    "f0_hz": 226.2,
+    "source": "manual"
+  },
+  "chonishvili.mp3": {
+    "gender": "male",
+    "lang": "ru",
+    "age": "adult",
+    "tags": [
+      "deep",
+      "stern",
+      "calm"
+    ],
+    "f0_hz": 88.0,
+    "source": "manual"
+  },
+  "shulman.mp3": {
+    "gender": "male",
+    "lang": "ru",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "warm"
+    ],
+    "f0_hz": 247.8,
+    "source": "manual"
+  },
+  "Cate Blanchett.mp3": {
+    "gender": "female",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "mature",
+      "sharp"
+    ],
+    "f0_hz": 117.0,
+    "source": "manual"
+  },
+  "Cate Blanchett cool.mp3": {
+    "gender": "female",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "cool",
+      "mature"
+    ],
+    "f0_hz": 108.9,
+    "source": "manual"
+  },
+  "Cherami Leigh as V.mp3": {
+    "gender": "female",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "gritty",
+      "sharp",
+      "action",
+      "low",
+      "confident"
+    ],
+    "f0_hz": 153.8,
+    "note": "Adult mercenary vibe — not for children",
+    "source": "manual"
+  },
+  "Jennifer English.mp3": {
+    "gender": "female",
+    "lang": "en",
+    "age": "young_adult",
+    "tags": [
+      "bright",
+      "clear",
+      "warm",
+      "young"
+    ],
+    "f0_hz": 213.3,
+    "note": "Clear bright young female voice",
+    "source": "manual"
+  },
+  "Kerrigan_LoV.mp3": {
+    "gender": "female",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "sharp",
+      "stern",
+      "confident",
+      "fierce"
+    ],
+    "f0_hz": 171.1,
+    "source": "manual"
+  },
+  "Tricia Helfer.mp3": {
+    "gender": "female",
+    "lang": "en",
+    "age": "elder",
+    "tags": [
+      "mature",
+      "deep",
+      "calm",
+      "warm"
+    ],
+    "f0_hz": 133.3,
+    "note": "Mature / older authoritative female",
+    "source": "manual"
+  },
+  "Eric Michael Summerer.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "warm",
+      "narrator",
+      "clear"
+    ],
+    "f0_hz": 118.9,
+    "source": "manual"
+  },
+  "Eric Summerer 2.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "young_adult",
+    "tags": [
+      "energetic",
+      "bright",
+      "clear"
+    ],
+    "f0_hz": 132.0,
+    "source": "manual"
+  },
+  "Grakhuil Leadbraids By Eric Summerer.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "elder",
+    "tags": [
+      "deep",
+      "gritty",
+      "stern",
+      "gruff"
+    ],
+    "f0_hz": 111.1,
+    "source": "manual"
+  },
+  "JackSepticEye.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "young_adult",
+    "tags": [
+      "energetic",
+      "bright",
+      "playful"
+    ],
+    "f0_hz": 192.8,
+    "source": "manual"
+  },
+  "Ray Porter stereo.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "deep",
+      "warm",
+      "dry"
+    ],
+    "f0_hz": 113.5,
+    "source": "manual"
+  },
+  "samharris.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "dry",
+      "measured"
+    ],
+    "f0_hz": 117.0,
+    "source": "manual"
+  },
+  "samharrisloud.mp3": {
+    "gender": "male",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "clear",
+      "dry"
+    ],
+    "f0_hz": 116.7,
+    "source": "manual"
+  },
+  "wtc_harvested/wtc_narrator.wav": {
+    "gender": "male",
+    "lang": "en",
+    "age": "adult",
+    "tags": [
+      "calm",
+      "clear",
+      "dry",
+      "narrator"
+    ],
+    "f0_hz": 120.8,
+    "source": "manual"
+  },
+  "wtc_harvested/wtc_grak.wav": {
+    "gender": "male",
+    "lang": "en",
+    "age": "elder",
+    "tags": [
+      "deep",
+      "stern",
+      "gruff"
+    ],
+    "f0_hz": 130.5,
+    "source": "manual"
+  },
+  "wtc_harvested/wtc_valencia.wav": {
+    "gender": "male",
+    "lang": "en",
+    "age": "young_adult",
+    "tags": [
+      "soft",
+      "quiet",
+      "calm"
+    ],
+    "f0_hz": 132.2,
+    "source": "manual"
+  },
+  "wtc_harvested/wtc_amaryllis.wav": {
+    "gender": "male",
+    "lang": "en",
+    "age": "young_adult",
+    "tags": [
+      "sharp",
+      "confident",
+      "dry"
+    ],
+    "f0_hz": 128.0,
+    "source": "manual"
+  },
+  "derived/child_girl_bright.wav": {
+    "gender": "female",
+    "lang": "en",
+    "age": "child",
+    "tags": [
+      "bright",
+      "young",
+      "soft",
+      "child"
+    ],
+    "f0_hz": 252.6,
+    "derived_from": "Jennifer English.mp3",
+    "note": "Derived child female voice (+2.8 st, light formant shift)",
+    "source": "derived"
+  },
+  "derived/elder_female_warm.wav": {
+    "gender": "female",
+    "lang": "en",
+    "age": "elder",
+    "tags": [
+      "mature",
+      "warm",
+      "deep",
+      "elder"
+    ],
+    "f0_hz": 120.0,
+    "derived_from": "Tricia Helfer.mp3",
+    "note": "Derived elder female voice (-2.0 st, warm rolloff)",
+    "source": "derived"
+  }
+}

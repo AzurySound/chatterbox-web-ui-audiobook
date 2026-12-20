@@ -2,6 +2,7 @@ import os
 import re
 import subprocess
 import soundfile as sf
+from audio_postprocess import STUDIO_MASTERING_AF
 
 
 def get_audio_duration_ms(wav_path):
@@ -34,7 +35,16 @@ def _seconds_to_hms(secs):
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-def build_m4b(chapter_wavs, book_title, output_m4b, author="Chatterbox TTS", progress_callback=None):
+def build_m4b(
+    chapter_wavs,
+    book_title,
+    output_m4b,
+    author="Chatterbox TTS",
+    progress_callback=None,
+    mastering=True,
+    sample_rate=44100,
+    bitrate="128k",
+):
     """
     Takes a list of tuples (chapter_title, wav_path),
     combines them into an M4B audiobook with named chapter markers.
@@ -46,6 +56,9 @@ def build_m4b(chapter_wavs, book_title, output_m4b, author="Chatterbox TTS", pro
         author:            Author/artist tag.
         progress_callback: Optional callable(percent: float, elapsed_str: str, total_str: str)
                            called on each FFmpeg progress update.
+        mastering:         Apply studio FFmpeg mastering chain (EQ, soft comp, loudnorm -16.4 LUFS).
+        sample_rate:       Output AAC sample rate (default 44100 for studio air/clarity).
+        bitrate:           Output AAC bitrate (default "128k").
     """
     if not chapter_wavs:
         print("No audio files to combine.")
@@ -109,14 +122,18 @@ def build_m4b(chapter_wavs, book_title, output_m4b, author="Chatterbox TTS", pro
         "-map", "0:a",
         "-map_metadata", "1",
         "-map_chapters", "1",
+    ]
+    if mastering:
+        cmd.extend(["-af", STUDIO_MASTERING_AF])
+    cmd.extend([
         "-c:a", "aac",
-        "-ar", "24000",
-        "-b:a", "64k",
+        "-ar", str(int(sample_rate)),
+        "-b:a", str(bitrate),
         "-movflags", "+faststart",
         "-progress", "pipe:1",   # write progress key=value pairs to stdout
         "-nostats",               # suppress default stats on stderr
-        output_m4b
-    ]
+        output_m4b,
+    ])
 
     success = False
 
