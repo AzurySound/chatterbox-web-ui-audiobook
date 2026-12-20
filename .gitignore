@@ -20,9 +20,9 @@ projects/
 *.m4b
 temp_voice_test.wav
 
-# Allow presets
-!presets/
-!presets/*.mp3
+# Ignore voice presets (keep empty folder with .gitkeep)
+presets/*
+!presets/.gitkeep
 
 # OS generated files
 .DS_Store
